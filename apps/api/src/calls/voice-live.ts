@@ -1,7 +1,9 @@
 import { NoVoiceConfigured } from "@rakazo/adapters";
 import type { LiveVoiceEvent, LiveVoiceSession } from "@rakazo/adapter-kit";
 import { upgradeWebSocket } from "@hono/node-server";
+import type { WebSocketLike } from "@hono/node-server";
 import type { Context, Hono } from "hono";
+import type { WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import type { Actor } from "@rakazo/contracts";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
@@ -100,31 +102,35 @@ export function mountVoiceLiveRoutes(
     }
     const actor = await authenticate(c);
     if (!actor) return c.text("Unauthorized", 401);
-    c.set(LIVE_ACTOR, actor);
     return next();
   });
 
-  app.get(
-    "/api/voice/live",
-    upgradeWebSocket((c) => liveEvents(c, deps)),
-  );
+  app.get("/api/voice/live", upgradeWebSocket((c) => liveEvents(c, deps, authenticate, env)));
 }
 
-const LIVE_ACTOR = "liveVoiceActor";
+function refusalEvents(reason: string, code: number): WSEvents<WebSocketLike> {
+  return {
+    onOpen: (_event, ws) => ws.close(code, reason),
+  };
+}
 
-async function liveEvents(c: Context, deps: VoiceDeps) {
-  const actor = c.get(LIVE_ACTOR) as Actor;
+async function liveEvents(
+  c: Context,
+  deps: VoiceDeps,
+  authenticate: (c: Context) => Promise<Actor | null>,
+  env: Parameters<typeof isTrustedOrigin>[1],
+): Promise<WSEvents<WebSocketLike>> {
+  if (crossSiteCookieRequest(c.req.raw, env)) {
+    return refusalEvents("Request origin is not allowed.", 4003);
+  }
+  const actor = await authenticate(c);
+  if (!actor) return refusalEvents("Unauthorized", 4001);
   const started = await startLiveVoiceSession(deps, actor, {
     botId: optionalParam(c, "botId"),
     voiceId: optionalParam(c, "voiceId"),
     signal: c.req.raw.signal,
   });
-  if ("refusal" in started) {
-    return {
-      onOpen: (_event: unknown, ws: { close: (code?: number, reason?: string) => void }) =>
-        ws.close(4000, started.refusal),
-    };
-  }
+  if ("refusal" in started) return refusalEvents(started.refusal, 4000);
   return relay(started.session, started.provider, started.voiceId);
 }
 
@@ -134,9 +140,13 @@ function optionalParam(c: Context, name: string): string | undefined {
 }
 
 /** Maps one WebSocket onto one live session, in both directions. Exported for tests. */
-export function relay(session: LiveVoiceSession, provider: string, voiceId: string) {
+export function relay(
+  session: LiveVoiceSession,
+  provider: string,
+  voiceId: string,
+): WSEvents<WebSocketLike> {
   return {
-    onOpen(_event: unknown, ws: { send: (data: string | Uint8Array) => void }) {
+    onOpen(_event, ws) {
       ws.send(JSON.stringify({ type: "ready", provider, voiceId } satisfies LiveVoiceServerFrame));
       void (async () => {
         try {
@@ -151,7 +161,7 @@ export function relay(session: LiveVoiceSession, provider: string, voiceId: stri
         }
       })();
     },
-    onMessage(event: { data?: unknown }, _ws: unknown) {
+    onMessage(event, _ws) {
       const data = event.data;
       if (data instanceof Uint8Array) {
         session.sendAudio({ pcm: data, sampleRate: LIVE_SAMPLE_RATE });

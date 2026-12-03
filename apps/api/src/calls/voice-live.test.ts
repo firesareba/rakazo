@@ -66,6 +66,7 @@ describe("startLiveVoiceSession", () => {
         voiceId: "voice-1",
         model: "live-model",
       }),
+      expect.objectContaining({ userId: "user-1", spaceId: "space-1" }),
     );
   });
 
@@ -81,6 +82,7 @@ describe("startLiveVoiceSession", () => {
         voiceId: "bot-voice",
         systemInstruction: "Be brief.",
       }),
+      expect.objectContaining({ userId: "user-1", spaceId: "space-1" }),
     );
   });
 
