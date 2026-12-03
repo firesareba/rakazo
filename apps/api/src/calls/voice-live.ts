@@ -5,7 +5,7 @@ import type { Context, Hono } from "hono";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import type { Actor } from "@rakazo/contracts";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
-import { resolveVoiceTarget, voiceProviderFor, type VoiceDeps } from "./voice.js";
+import { resolveVoiceTarget, voiceContext, voiceProviderFor, type VoiceDeps } from "./voice.js";
 
 const LIVE_SAMPLE_RATE = 16000;
 
@@ -53,13 +53,16 @@ export async function startLiveVoiceSession(
     if (!provider.describe().capabilities.live || !openLive) {
       return { refusal: "This voice provider does not hold live voice sessions." };
     }
-    const session = await openLive({
-      apiKey: target.apiKey,
-      voiceId: target.voiceId,
-      model: target.cred.speechModel || undefined,
-      systemInstruction: bot?.instructions || undefined,
-      signal: input.signal,
-    });
+    const session = await openLive(
+      {
+        apiKey: target.apiKey,
+        voiceId: target.voiceId,
+        model: target.cred.speechModel || undefined,
+        systemInstruction: bot?.instructions || undefined,
+        signal: input.signal,
+      },
+      voiceContext(actor, input.signal),
+    );
     return { session, provider: target.cred.provider, voiceId: target.voiceId };
   } catch (error) {
     if (error instanceof NoVoiceConfigured) return { refusal: error.message };
