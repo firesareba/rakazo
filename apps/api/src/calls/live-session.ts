@@ -1,0 +1,247 @@
+import { bestEffort, getLogger } from "@rakazo/logging";
+import type { LiveVoiceSession } from "@rakazo/adapter-kit";
+import { NoVoiceConfigured } from "@rakazo/adapters";
+import type { Actor } from "@rakazo/contracts";
+import {
+  appendEventInTransaction,
+  createThreadMessageInTransaction,
+  isUniqueViolation,
+  type PrismaClient,
+} from "@rakazo/db";
+import type { VoiceDeps } from "./voice.js";
+import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
+
+/**
+ * One live voice session per call, owned by the server. The session is opened when a call is
+ * answered and closed when it ends, so it outlives any single client: the microphone pipe may
+ * move between the phone app, the desktop app and the browser, or none may be attached for a
+ * moment. Transcripts persist into the thread as they arrive, so the conversation exists no
+ * matter which surface was talking.
+ */
+
+/** A sink the call sends its transcript turns to, keyed by call. */
+export interface LiveTranscriptSink {
+  persistUserTurn(text: string): Promise<void>;
+  persistModelTurn(text: string): Promise<void>;
+}
+
+/**
+ * Persists live transcript turns into the call's thread as ordinary messages, so every
+ * surface sees the spoken conversation even after the call ends. The per-turn nonce is the
+ * idempotency key, so a provider that repeats a final transcript cannot double-post it.
+ */
+export function liveTranscriptSink(
+  deps: {
+    prisma: Pick<PrismaClient, "$transaction">;
+    events: { notify(threadId: string, seq: number): Promise<void> };
+  },
+  target: { spaceId: string; threadId: string; botId: string; userId: string },
+  callId: string,
+): LiveTranscriptSink {
+  let turn = 0;
+  const persist = (role: "user" | "model", text: string) => async () => {
+    turn += 1;
+    const side = role === "user" ? "user" : "model";
+    const clientNonce = `call:${callId}:live-${side}:${turn}`;
+    try {
+      const seq = await deps.prisma.$transaction(async (tx) => {
+        const message = await createThreadMessageInTransaction(tx, {
+          threadId: target.threadId,
+          role: role === "user" ? "user" : "bot",
+          authorUserId: role === "user" ? target.userId : undefined,
+          botId: role === "user" ? undefined : target.botId,
+          blocks: [{ kind: "text", text }],
+          clientNonce,
+        });
+        const event = await appendEventInTransaction(tx, {
+          spaceId: target.spaceId,
+          threadId: target.threadId,
+          botId: target.botId,
+          type: "thread.message.created",
+          payload: { messageId: message.id, role, blocks: [{ kind: "text", text }] },
+        });
+        return event.seq;
+      });
+      await deps.events.notify(target.threadId, seq);
+    } catch (error) {
+      // The nonce already exists: the provider re-sent a turn we have.
+      if (!isUniqueViolation(error)) throw error;
+    }
+  };
+  return { persistUserTurn: persist("user"), persistModelTurn: persist("model") };
+}
+
+/** What an attached pipe receives: spoken audio, transcript echoes, and session end. */
+export type LivePipeFrame =
+  | { kind: "audio"; pcm: Uint8Array }
+  | { kind: "inputTranscript"; text: string }
+  | { kind: "outputTranscript"; text: string }
+  | { kind: "closing" };
+
+interface LiveCallSession {
+  callId: string;
+  session: LiveVoiceSession;
+  provider: string;
+  voiceId: string;
+  closed: boolean;
+  /** Pipes currently attached, in attach order. */
+  pipes: Set<(frame: LivePipeFrame) => void>;
+  sink?: LiveTranscriptSink;
+  controller: AbortController;
+}
+
+const sessions = new Map<string, LiveCallSession>();
+
+export type LiveSessionStart =
+  | { ok: true; provider: string; voiceId: string }
+  | { ok: false; refusal: string };
+
+/**
+ * Opens the call's live session from the answering user's voice connection. An existing
+ * session for the call is reused: a second answering surface must not open a second one.
+ */
+export async function openLiveForCall(
+  deps: VoiceDeps & { prisma: PrismaClient },
+  actor: Actor,
+  input: {
+    callId: string;
+    botId?: string;
+    voiceId?: string;
+    sink?: LiveTranscriptSink;
+  },
+): Promise<LiveSessionStart> {
+  const existing = sessions.get(input.callId);
+  if (existing && !existing.closed) {
+    return { ok: true, provider: existing.provider, voiceId: existing.voiceId };
+  }
+  const target = await resolveVoiceTarget(deps, actor, {
+    botId: input.botId,
+    voiceId: input.voiceId,
+  });
+  const provider = await voiceProviderFor(deps, target.cred.provider);
+  const openLive = provider.openLive?.bind(provider);
+  if (!provider.describe().capabilities.live || !openLive) {
+    return { ok: false, refusal: "This voice provider does not hold live voice sessions." };
+  }
+  const controller = new AbortController();
+  let session: LiveVoiceSession;
+  try {
+    session = await openLive(
+      {
+        apiKey: target.apiKey,
+        voiceId: target.voiceId,
+        model: target.cred.speechModel || undefined,
+        systemInstruction: input.botId ? await botInstructions(deps, actor, input.botId) : undefined,
+        signal: controller.signal,
+      },
+      voiceContext(actor, controller.signal),
+    );
+  } catch (error) {
+    if (error instanceof NoVoiceConfigured) return { ok: false, refusal: error.message };
+    return {
+      ok: false,
+      refusal: error instanceof Error ? error.message : "The voice session could not start.",
+    };
+  }
+  const entry: LiveCallSession = {
+    callId: input.callId,
+    session,
+    provider: target.cred.provider,
+    voiceId: target.voiceId,
+    closed: false,
+    pipes: new Set(),
+    sink: input.sink,
+    controller,
+  };
+  sessions.set(input.callId, entry);
+  void pump(entry);
+  return { ok: true, provider: entry.provider, voiceId: entry.voiceId };
+}
+
+/** The bot's instructions, which the session speaks with for the whole call. */
+async function botInstructions(
+  deps: VoiceDeps & { prisma: PrismaClient },
+  actor: Pick<Actor, "spaceId">,
+  botId: string,
+): Promise<string | undefined> {
+  const bot = await deps.prisma.bot.findFirst({
+    where: { id: botId, spaceId: actor.spaceId },
+    select: { instructions: true },
+  });
+  return bot?.instructions || undefined;
+}
+
+/** Attaches a pipe that receives the call's frames; returns a detach function. */
+export function attachLivePipe(
+  callId: string,
+  pipe: (frame: LivePipeFrame) => void,
+): { session: LiveVoiceSession; detached: () => void } | undefined {
+  const entry = sessions.get(callId);
+  if (!entry || entry.closed) return undefined;
+  entry.pipes.add(pipe);
+  return {
+    session: entry.session,
+    detached: () => {
+      entry.pipes.delete(pipe);
+    },
+  };
+}
+
+/** Closes the call's session for good: a later answer opens a fresh one. */
+export function closeLiveForCall(callId: string): void {
+  const entry = sessions.get(callId);
+  if (!entry) return;
+  entry.closed = true;
+  sessions.delete(callId);
+  entry.controller.abort();
+  bestEffort("closing the live voice session", entry.session.close());
+}
+
+/** The call's session, for callers that only need to check it exists. */
+export function liveSessionFor(callId: string): LiveVoiceSession | undefined {
+  const entry = sessions.get(callId);
+  return entry && !entry.closed ? entry.session : undefined;
+}
+
+/**
+ * The single consumer of the session's events: persists the transcript turns and fans spoken
+ * audio to the attached pipes. One pump per session, so the provider never sees two readers.
+ */
+async function pump(entry: LiveCallSession): Promise<void> {
+  try {
+    for await (const event of entry.session.events()) {
+      switch (event.kind) {
+        case "audio":
+          for (const pipe of [...entry.pipes]) pipe({ kind: "audio", pcm: event.pcm });
+          break;
+        case "inputTranscript":
+          for (const pipe of [...entry.pipes])
+            pipe({ kind: "inputTranscript", text: event.text });
+          await bestEffort(
+            "persisting the live transcript",
+            entry.sink?.persistUserTurn(event.text),
+          );
+          break;
+        case "outputTranscript":
+          for (const pipe of [...entry.pipes])
+            pipe({ kind: "outputTranscript", text: event.text });
+          await bestEffort(
+            "persisting the live transcript",
+            entry.sink?.persistModelTurn(event.text),
+          );
+          break;
+        case "closing":
+          for (const pipe of [...entry.pipes]) pipe({ kind: "closing" });
+          break;
+        case "closed":
+          closeLiveForCall(entry.callId);
+          break;
+        default:
+          break;
+      }
+    }
+  } catch (error) {
+    getLogger().warn("the live voice session ended", { error, callId: entry.callId });
+    closeLiveForCall(entry.callId);
+  }
+}

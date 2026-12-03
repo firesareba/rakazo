@@ -29,7 +29,7 @@ export type ShellOverlay =
   | { kind: "templates" }
   | { kind: "import" }
   | { kind: "mcp"; serverId?: string }
-  | { kind: "live-call"; botId?: string }
+  | { kind: "live-call"; callId?: string }
   | null;
 
 const OVERLAY_KEYS = [
@@ -68,8 +68,8 @@ export function readShellOverlay(params: URLSearchParams): ShellOverlay {
   // Links from before Messaging moved into settings.
   if (params.has("messaging")) return { kind: "settings", section: "messaging", spaceId: null };
   if (params.has("live-call")) {
-    const botId = params.get("live-call");
-    return botId ? { kind: "live-call", botId } : { kind: "live-call" };
+    const callId = params.get("live-call");
+    return callId ? { kind: "live-call", callId } : { kind: "live-call" };
   }
   return null;
 }
@@ -84,7 +84,7 @@ export function withShellOverlay(params: URLSearchParams, overlay: ShellOverlay)
   } else if (overlay?.kind === "mcp") {
     next.set("mcp", overlay.serverId ?? "");
   } else if (overlay?.kind === "live-call") {
-    next.set("live-call", overlay.botId ?? "");
+    next.set("live-call", overlay.callId ?? "");
   } else if (overlay) {
     next.set(overlay.kind, "");
   }

@@ -10,6 +10,7 @@ import {
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor, CardAnswer } from "@rakazo/contracts";
+import { openLiveForCall, closeLiveForCall, liveTranscriptSink } from "../calls/live-session.js";
 import { sendHasContent } from "@rakazo/contracts";
 import {
   CALL_CLIENT_NONCE_PREFIX,
@@ -481,7 +482,15 @@ export function threadsRoutes(ctx: RouterContext) {
         });
         if (answered?.status !== "answered")
           throw new ORPCError("CONFLICT", { message: "This call is no longer ringing." });
-        return { opening: answered.opening, reason: answered.reason };
+        // The live voice session belongs to the call, so it opens once here and any pipe
+        // attaches to it. A provider that cannot hold live sessions leaves the call on
+        // its existing transcribe-and-speak path, unchanged.
+        const started = await openLiveForCall(deps, context.actor, {
+          callId: input.callId,
+          botId: target.botId,
+          sink: liveTranscriptSink(deps, target, input.callId),
+        });
+        return { opening: answered.opening, reason: answered.reason, live: started.ok };
       }),
       declineCall: callsEnabled.threads.declineCall.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
@@ -501,6 +510,7 @@ export function threadsRoutes(ctx: RouterContext) {
         if (target.kind !== "bot") throw new IsolationError();
         await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId);
         const { botId, threadId } = target;
+        closeLiveForCall(input.callId);
         // The bot's own call: its card keeps how long the user stayed on.
         await settleCallRequest(deps, {
           threadId,

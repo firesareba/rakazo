@@ -29,12 +29,13 @@ export interface LiveCall {
 }
 
 export function liveCallWithAudio(
-  input: { botId?: string; voiceId?: string },
+  input: { callId?: string; botId?: string; voiceId?: string },
   handlers: LiveCallHandlers,
   player: LiveAudioPlayer,
 ): LiveCall {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams();
+  if (input.callId) params.set("callId", input.callId);
   if (input.botId) params.set("botId", input.botId);
   if (input.voiceId) params.set("voiceId", input.voiceId);
   const url = `${protocol}//${location.host}/api/voice/live?${params}`;

@@ -16,10 +16,10 @@ import {
  * stops the playback mid-sentence. The session lives for as long as this screen.
  */
 export function LiveCallOverlay({
-  botId,
+  callId,
   onClose,
 }: {
-  botId?: string;
+  callId?: string;
   onClose: () => void;
 }) {
   // No clock state: the connecting line and live line are plain copy.
@@ -39,7 +39,7 @@ export function LiveCallOverlay({
     playerRef.current = player;
     let disposed = false;
     const call = liveCallWithAudio(
-      { botId },
+      { callId },
       {
         onReady: (provider) => setDetail(provider),
         onTranscript: (entry) => setTranscript((entries) => [...entries, entry].slice(-200)),

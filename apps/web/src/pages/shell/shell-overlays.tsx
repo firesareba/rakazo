@@ -158,10 +158,7 @@ export function SettingsOverlays({
   return (
     <>
       {overlay?.kind === "live-call" ? (
-        <LiveCallOverlay
-          botId={overlay.botId}
-          onClose={() => setOverlay(null)}
-        />
+        <LiveCallOverlay callId={overlay.botId} onClose={() => setOverlay(null)} />
       ) : null}
       {overlay?.kind === "settings" && showSettings ? (
         <SettingsOverlay
