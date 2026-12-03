@@ -9,6 +9,7 @@ import type { PendingAttachment } from "../chat/chat-shared";
 import { MentionOptionIcon, slashActionLabel } from "./composer-mentions";
 import type { useHoldToTalk } from "./hold-to-talk";
 import { HoldToTalkControls } from "./hold-to-talk";
+import { LiveCallButton } from "./live-call";
 
 /** The files waiting to go with the next message, each with its remove button. */
 export function PendingAttachmentChips({
@@ -217,6 +218,7 @@ export function ComposerActions({
   stopDisabled,
   sendColors,
   modelPicker,
+  onOpenLiveCall,
   onSend,
   onStop,
 }: {
@@ -232,6 +234,8 @@ export function ComposerActions({
   /** The bot's color, as your messages to it wear it; the send button matches them. */
   sendColors?: { background: string; foreground: string };
   modelPicker?: ReactNode;
+  /** Present while calls are enabled; opens the live voice call screen. */
+  onOpenLiveCall?: () => void;
   onSend: () => void;
   onStop: () => void;
 }) {
@@ -258,6 +262,7 @@ export function ComposerActions({
       ) : running ? (
         <>
           {showTalk ? <HoldToTalkControls talk={talk} disabled={talkDisabled} /> : null}
+          <LiveCallButton onOpen={onOpenLiveCall} disabled={talkDisabled} />
           <Button
             size="icon"
             aria-label={t`Send`}
@@ -282,6 +287,7 @@ export function ComposerActions({
       ) : (
         <>
           {showTalk ? <HoldToTalkControls talk={talk} disabled={talkDisabled} /> : null}
+          <LiveCallButton onOpen={onOpenLiveCall} disabled={talkDisabled} />
           <Button
             size="icon"
             aria-label={t`Send`}

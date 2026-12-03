@@ -779,6 +779,11 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
             mentionTargets={composerMentionTargets}
             agentSkills={agentSkills}
             onSlashOpen={refreshAgentSkills}
+            onOpenLiveCall={
+              bootstrapMe?.phoneCallsEnabled === true
+                ? () => setOverlay({ kind: "live-call", botId: active?.id })
+                : undefined
+            }
             openSettings={openSettings}
             openChatSettings={openChatSettings}
             setPanel={setPanel}

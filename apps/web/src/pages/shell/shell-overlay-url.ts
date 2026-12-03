@@ -29,6 +29,7 @@ export type ShellOverlay =
   | { kind: "templates" }
   | { kind: "import" }
   | { kind: "mcp"; serverId?: string }
+  | { kind: "live-call"; botId?: string }
   | null;
 
 const OVERLAY_KEYS = [
@@ -40,6 +41,7 @@ const OVERLAY_KEYS = [
   "import",
   "mcp",
   "messaging",
+  "live-call",
 ] as const;
 
 function isSettingsSection(value: string): value is SettingsSection {
@@ -65,6 +67,10 @@ export function readShellOverlay(params: URLSearchParams): ShellOverlay {
   }
   // Links from before Messaging moved into settings.
   if (params.has("messaging")) return { kind: "settings", section: "messaging", spaceId: null };
+  if (params.has("live-call")) {
+    const botId = params.get("live-call");
+    return botId ? { kind: "live-call", botId } : { kind: "live-call" };
+  }
   return null;
 }
 
@@ -77,6 +83,8 @@ export function withShellOverlay(params: URLSearchParams, overlay: ShellOverlay)
     if (overlay.spaceId) next.set("space", overlay.spaceId);
   } else if (overlay?.kind === "mcp") {
     next.set("mcp", overlay.serverId ?? "");
+  } else if (overlay?.kind === "live-call") {
+    next.set("live-call", overlay.botId ?? "");
   } else if (overlay) {
     next.set(overlay.kind, "");
   }

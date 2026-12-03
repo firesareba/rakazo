@@ -68,6 +68,8 @@ export function ChatComposerArea({
   mentionTargets: ComposerProps["mentionTargets"];
   agentSkills: AgentSkillCatalogEntry[];
   onSlashOpen: () => void;
+  /** Opens the live voice call screen for the active bot; absent while calls are off. */
+  onOpenLiveCall?: () => void;
   openSettings: (section: SettingsSection) => void;
   openChatSettings: (kind: "bot" | "group", id: string) => void;
   setPanel: (panel: Panel) => void;
@@ -129,6 +131,7 @@ export function ChatComposerArea({
         }}
         onOpenConnections={() => openSettings("models")}
         onOpenBilling={() => openSettings("billing")}
+        onOpenLiveCall={onOpenLiveCall}
         runError={composer.displayedRunError}
         runErrorId={composer.displayedRunErrorId}
         onRunErrorPresented={composer.handleRunErrorPresented}

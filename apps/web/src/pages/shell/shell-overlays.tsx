@@ -10,6 +10,7 @@ import { queryClient } from "../../lib/query/query";
 import type { createSpaceRpc, RpcClient } from "../../lib/query/rpc";
 import { FALLBACK_BOT_COLOR } from "./chat/chat-shared";
 import type { ShellOverlay } from "./shell-overlay-url";
+import { LiveCallOverlay } from "./composer/live-call";
 
 const SettingsOverlay = lazyOverlay(() =>
   import("../settings/SettingsOverlay").then((module) => module.SettingsOverlay),
@@ -156,6 +157,12 @@ export function SettingsOverlays({
   const voiceStatusKey = queries.voice.status.queryKey();
   return (
     <>
+      {overlay?.kind === "live-call" ? (
+        <LiveCallOverlay
+          botId={overlay.botId}
+          onClose={() => setOverlay(null)}
+        />
+      ) : null}
       {overlay?.kind === "settings" && showSettings ? (
         <SettingsOverlay
           shellRpc={rpc}
