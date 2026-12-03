@@ -23,6 +23,7 @@ export type LiveVoiceServerFrame =
   | { type: "inputTranscript"; text: string }
   | { type: "outputTranscript"; text: string }
   | { type: "interrupted" }
+  | { type: "turnComplete" }
   | { type: "closing" }
   | { type: "closed"; reason?: string }
   | { type: "error"; message: string };
@@ -214,6 +215,8 @@ function encodeServerFrame(event: LiveVoiceEvent): string | Uint8Array<ArrayBuff
         LiveVoiceServerFrame);
     case "interrupted":
       return JSON.stringify({ type: "interrupted" } satisfies LiveVoiceServerFrame);
+    case "turnComplete":
+      return JSON.stringify({ type: "turnComplete" } satisfies LiveVoiceServerFrame);
     case "closing":
       return JSON.stringify({ type: "closing" } satisfies LiveVoiceServerFrame);
     case "closed":

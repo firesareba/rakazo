@@ -1,6 +1,7 @@
 import type { LiveVoiceSession } from "@rakazo/adapter-kit";
 import * as adapters from "@rakazo/adapters";
 import type { WSContext } from "hono/ws";
+import type { WebSocketLike } from "@hono/node-server";
 import type { Actor } from "@rakazo/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceDeps } from "./voice.js";
@@ -171,6 +172,7 @@ describe("relay", () => {
 
   it("sends microphone frames at the live rate and closes the session on hang-up", () => {
     const session = stubSession();
+    const ws = { send: vi.fn(), close: vi.fn() } as unknown as WSContext<WebSocketLike>;
     const actions = relay(session as unknown as LiveVoiceSession, "gemini-live", "voice-1");
     actions.onMessage?.({ data: new Uint8Array([1, 2, 3]) } as MessageEvent, ws);
     expect(session.frames).toHaveLength(1);
