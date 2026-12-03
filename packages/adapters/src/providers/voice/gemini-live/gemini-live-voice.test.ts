@@ -73,7 +73,7 @@ describe("GeminiLiveVoiceProvider", () => {
       live: true,
     });
     await expect(provider.listVoices("", {} as AdapterContext)).resolves.toHaveLength(9);
-    await expect(provider.listModels("", {} as AdapterContext)).resolves.toHaveLength(3);
+    await expect(provider.listModels("", {} as AdapterContext)).resolves.toHaveLength(5);
   });
 
   it("sends a setup frame with the selected voice and model on open", async () => {
