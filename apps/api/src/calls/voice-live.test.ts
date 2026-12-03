@@ -1,5 +1,6 @@
 import type { LiveVoiceSession } from "@rakazo/adapter-kit";
 import * as adapters from "@rakazo/adapters";
+import type { WSContext } from "hono/ws";
 import type { Actor } from "@rakazo/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceDeps } from "./voice.js";
@@ -147,9 +148,15 @@ describe("relay", () => {
     }
     const session = stubSession();
     session.events = events;
-    const sent: Array<string | Uint8Array> = [];
+    const sent: Array<string | ArrayBuffer | Uint8Array> = [];
+    const ws = {
+      send: (data: string | ArrayBuffer | Uint8Array<ArrayBuffer>) => {
+        sent.push(data as string | Uint8Array);
+      },
+      close: vi.fn(),
+    } as unknown as WSContext<WebSocketLike>;
     const actions = relay(session as unknown as LiveVoiceSession, "gemini-live", "voice-1");
-    actions.onOpen({}, { send: (data) => sent.push(data) });
+    actions.onOpen?.({} as Event, ws);
     await vi.waitFor(() => expect(sent.length).toBeGreaterThan(3));
 
     expect(JSON.parse(String(sent[0]))).toEqual({
@@ -165,21 +172,23 @@ describe("relay", () => {
   it("sends microphone frames at the live rate and closes the session on hang-up", () => {
     const session = stubSession();
     const actions = relay(session as unknown as LiveVoiceSession, "gemini-live", "voice-1");
-    actions.onMessage({ data: new Uint8Array([1, 2, 3]) }, {});
+    actions.onMessage?.({ data: new Uint8Array([1, 2, 3]) } as MessageEvent, ws);
     expect(session.frames).toHaveLength(1);
     expect(session.sendAudio).toHaveBeenCalledWith({
       pcm: new Uint8Array([1, 2, 3]),
       sampleRate: 16000,
     });
-    actions.onMessage({ data: JSON.stringify({ type: "text", text: "ping" }) }, {});
-    actions.onMessage({ data: JSON.stringify({ type: "endTurn" }) }, {});
-    actions.onMessage({ data: JSON.stringify({ type: "interrupt" }) }, {});
-    actions.onMessage({ data: JSON.stringify({ type: "nonsense" }) }, {});
-    actions.onMessage({ data: 42 }, {});
+    const frame = (data: unknown) =>
+      actions.onMessage?.({ data } as MessageEvent, ws);
+    frame(JSON.stringify({ type: "text", text: "ping" }));
+    frame(JSON.stringify({ type: "endTurn" }));
+    frame(JSON.stringify({ type: "interrupt" }));
+    frame(JSON.stringify({ type: "nonsense" }));
+    frame(42);
     expect(session.texts).toEqual(["ping"]);
     expect(session.endTurns).toBe(1);
     expect(session.interrupts).toBe(1);
-    actions.onClose();
+    actions.onClose?.();
     expect(session.closed).toBe(1);
   });
 });
