@@ -7,7 +7,7 @@
 /** The rate the server relays to the provider; the browser resamples down to it. */
 const LIVE_INPUT_RATE = 16000;
 /** The rate the provider speaks at; chunks are decoded and played back. */
-const LIVE_OUTPUT_SAMPLE_RATES = [24000];
+const LIVE_OUTPUT_SAMPLE_RATE = 24000;
 
 export type LiveTranscript = { side: "user" | "model"; text: string };
 
@@ -52,7 +52,11 @@ export function liveCallWithAudio(
 
   return {
     sendAudio(pcm) {
-      if (socket.readyState === WebSocket.OPEN) socket.send(pcm);
+      if (socket.readyState !== WebSocket.OPEN) return;
+      // A copy on its own buffer: the socket sends one contiguous ArrayBuffer.
+      const frame = new Uint8Array(pcm.byteLength);
+      frame.set(pcm);
+      socket.send(frame.buffer as ArrayBuffer);
     },
     endTurn() {
       if (socket.readyState === WebSocket.OPEN)
@@ -105,7 +109,7 @@ export class LiveAudioPlayer {
   private closed = false;
 
   private audioContext(): AudioContext {
-    this.context ??= new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATES[0] });
+    this.context ??= new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
     return this.context;
   }
 
@@ -153,8 +157,8 @@ function pcmToWavBytes(pcm: Uint8Array): Uint8Array {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, LIVE_OUTPUT_SAMPLE_RATES[0], true);
-  view.setUint32(28, LIVE_OUTPUT_SAMPLE_RATES[0] * 2, true);
+  view.setUint32(24, LIVE_OUTPUT_SAMPLE_RATE, true);
+  view.setUint32(28, LIVE_OUTPUT_SAMPLE_RATE * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   ascii(36, "data");
