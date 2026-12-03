@@ -488,7 +488,16 @@ export function threadsRoutes(ctx: RouterContext) {
         const started = await openLiveForCall(deps, context.actor, {
           callId: input.callId,
           botId: target.botId,
-          sink: liveTranscriptSink(deps, target, input.callId),
+          sink: liveTranscriptSink(
+            deps,
+            {
+              spaceId: context.actor.spaceId,
+              threadId: target.threadId,
+              botId: target.botId,
+              userId: context.actor.userId,
+            },
+            input.callId,
+          ),
         });
         return { opening: answered.opening, reason: answered.reason, live: started.ok };
       }),

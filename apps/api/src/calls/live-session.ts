@@ -39,7 +39,7 @@ export function liveTranscriptSink(
   callId: string,
 ): LiveTranscriptSink {
   let turn = 0;
-  const persist = (role: "user" | "model", text: string) => async () => {
+  const write = async (role: "user" | "model", text: string) => {
     turn += 1;
     const side = role === "user" ? "user" : "model";
     const clientNonce = `call:${callId}:live-${side}:${turn}`;
@@ -68,7 +68,10 @@ export function liveTranscriptSink(
       if (!isUniqueViolation(error)) throw error;
     }
   };
-  return { persistUserTurn: persist("user"), persistModelTurn: persist("model") };
+  return {
+    persistUserTurn: (text) => write("user", text),
+    persistModelTurn: (text) => write("model", text),
+  };
 }
 
 /** What an attached pipe receives: spoken audio, transcript echoes, and session end. */
@@ -194,7 +197,10 @@ export function closeLiveForCall(callId: string): void {
   entry.closed = true;
   sessions.delete(callId);
   entry.controller.abort();
-  bestEffort("closing the live voice session", entry.session.close());
+  void bestEffort(
+    "closing the live voice session",
+    Promise.resolve().then(() => entry.session.close()),
+  );
 }
 
 /** The call's session, for callers that only need to check it exists. */

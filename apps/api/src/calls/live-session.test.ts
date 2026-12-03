@@ -37,7 +37,7 @@ function stubSession(events: LiveVoiceEvent[]) {
       }
     }),
     emitClosed: undefined as undefined | (() => void),
-    events: async function* events() {
+    events: async function* run() {
       for await (const event of events) yield event;
     },
   };
@@ -49,7 +49,7 @@ function scriptedSession() {
   const session = stubSession([]);
   const queue: LiveVoiceEvent[] = [];
   let wake: (() => void) | undefined;
-  session.events = async function* events() {
+  session.events = async function* run() {
     while (true) {
       const next = queue.shift();
       if (next) {
@@ -220,12 +220,19 @@ describe("liveTranscriptSink", () => {
         prisma: {
           $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
             work({
-              thread: { update: vi.fn().mockResolvedValue({ nextMessageSeq: 7, spaceId: "space-1" }) },
+              thread: {
+                update: vi
+                  .fn()
+                  .mockResolvedValue({ nextMessageSeq: 7, nextEventSeq: 7, spaceId: "space-1" }),
+              },
               message: {
                 create: vi.fn(async (args: { data: Record<string, unknown> }) => {
                   created.push(args.data);
                   return { id: "message-1" };
                 }),
+              },
+              event: {
+                create: vi.fn(async () => ({ id: "event-1", seq: 9 })),
               },
             }),
         },
