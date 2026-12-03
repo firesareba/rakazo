@@ -201,7 +201,7 @@ describe("closeLiveForCall", () => {
     liveProvider(vi.fn().mockResolvedValue(session));
     await openLiveForCall(deps(), actor, { callId: "call-7" });
     closeLiveForCall("call-7");
-    expect(session.close).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(session.close).toHaveBeenCalledTimes(1));
     expect(liveSessionFor("call-7")).toBeUndefined();
     const fresh = stubSession([]);
     liveProvider(vi.fn().mockResolvedValue(fresh));
@@ -220,6 +220,10 @@ describe("liveTranscriptSink", () => {
         prisma: {
           $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
             work({
+              $queryRaw: vi
+                .fn()
+                .mockResolvedValue([{ bypass: null, key: null, login: "test" }]),
+              $executeRaw: vi.fn().mockResolvedValue(1),
               thread: {
                 update: vi
                   .fn()
