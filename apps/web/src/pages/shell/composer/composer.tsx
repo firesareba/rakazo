@@ -127,7 +127,8 @@ const ComposerBody = memo(function Composer({
   onOpenModels: () => void;
   onOpenConnections: () => void;
   onOpenBilling: () => void;
-  onOpenLiveCall: () => void;
+  /** Present while calls are enabled; opens the live voice call screen. */
+  onOpenLiveCall?: () => void;
   runError: string | null;
   runErrorId: string | null;
   onRunErrorPresented: (runId: string) => void;

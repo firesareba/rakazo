@@ -68,6 +68,7 @@ export function ChatComposerArea({
   mentionTargets: ComposerProps["mentionTargets"];
   agentSkills: AgentSkillCatalogEntry[];
   onSlashOpen: () => void;
+  onOpenLiveCall?: () => void;
   /** Opens the live voice call screen for the active bot; absent while calls are off. */
   onOpenLiveCall?: () => void;
   openSettings: (section: SettingsSection) => void;
