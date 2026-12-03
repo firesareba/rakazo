@@ -1,8 +1,8 @@
-import { upgradeWebSocket } from "@hono/node-server";
 import type { WebSocketLike } from "@hono/node-server";
+import { upgradeWebSocket } from "@hono/node-server";
+import type { Actor } from "@rakazo/contracts";
 import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
-import type { Actor } from "@rakazo/contracts";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
 import { attachLivePipe } from "./live-session.js";
@@ -36,7 +36,10 @@ export function mountVoiceLiveRoutes(
     return next();
   });
 
-  app.get("/api/voice/live", upgradeWebSocket((c) => liveEvents(c)));
+  app.get(
+    "/api/voice/live",
+    upgradeWebSocket((c) => liveEvents(c)),
+  );
 }
 
 function refusalEvents(reason: string, code: number): WSEvents<WebSocketLike> {
@@ -58,7 +61,9 @@ function liveEvents(c: Context): WSEvents<WebSocketLike> {
           ws.send(bytes.buffer as ArrayBuffer);
           return;
         }
-        ws.send(JSON.stringify({ type: frame.kind, text: "text" in frame ? frame.text : undefined }));
+        ws.send(
+          JSON.stringify({ type: frame.kind, text: "text" in frame ? frame.text : undefined }),
+        );
       });
       if (!attached) {
         ws.close(4000, "This call has no live voice session. Answer the call first.");

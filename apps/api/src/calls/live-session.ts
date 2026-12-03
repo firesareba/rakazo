@@ -1,13 +1,13 @@
-import { bestEffort, getLogger } from "@rakazo/logging";
 import type { LiveVoiceSession } from "@rakazo/adapter-kit";
 import { NoVoiceConfigured } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import type { PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
   isUniqueViolation,
-  type PrismaClient,
 } from "@rakazo/db";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import type { VoiceDeps } from "./voice.js";
 import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
 
@@ -134,7 +134,9 @@ export async function openLiveForCall(
         apiKey: target.apiKey,
         voiceId: target.voiceId,
         model: target.cred.speechModel || undefined,
-        systemInstruction: input.botId ? await botInstructions(deps, actor, input.botId) : undefined,
+        systemInstruction: input.botId
+          ? await botInstructions(deps, actor, input.botId)
+          : undefined,
         signal: controller.signal,
       },
       voiceContext(actor, controller.signal),
@@ -221,16 +223,14 @@ async function pump(entry: LiveCallSession): Promise<void> {
           for (const pipe of [...entry.pipes]) pipe({ kind: "audio", pcm: event.pcm });
           break;
         case "inputTranscript":
-          for (const pipe of [...entry.pipes])
-            pipe({ kind: "inputTranscript", text: event.text });
+          for (const pipe of [...entry.pipes]) pipe({ kind: "inputTranscript", text: event.text });
           await bestEffort(
             "persisting the live transcript",
             entry.sink?.persistUserTurn(event.text),
           );
           break;
         case "outputTranscript":
-          for (const pipe of [...entry.pipes])
-            pipe({ kind: "outputTranscript", text: event.text });
+          for (const pipe of [...entry.pipes]) pipe({ kind: "outputTranscript", text: event.text });
           await bestEffort(
             "persisting the live transcript",
             entry.sink?.persistModelTurn(event.text),

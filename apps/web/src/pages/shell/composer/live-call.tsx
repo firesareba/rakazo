@@ -2,26 +2,15 @@ import { useLingui } from "@lingui/react/macro";
 import { Button } from "@rakazo/ui-web";
 import { MicOff, Phone, PhoneOff, PhoneOutgoing } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import {
-  LiveAudioPlayer,
-  liveCallWithAudio,
-  openMicrophone,
-  type LiveCall,
-  type LiveTranscript,
-} from "../../../lib/calls/live-audio";
+import type { LiveCall, LiveTranscript } from "../../../lib/calls/live-audio";
+import { LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "../../../lib/calls/live-audio";
 
 /**
  * One live voice call: microphone audio streams to the voice session and spoken audio
  * streams back, so nobody waits on a transcribe-and-synthesize round trip. Barge-in
  * stops the playback mid-sentence. The session lives for as long as this screen.
  */
-export function LiveCallOverlay({
-  callId,
-  onClose,
-}: {
-  callId?: string;
-  onClose: () => void;
-}) {
+export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose: () => void }) {
   // No clock state: the connecting line and live line are plain copy.
   const { t } = useLingui();
   const [status, setStatus] = useState<"connecting" | "live" | "ended">("connecting");
@@ -138,13 +127,7 @@ export function LiveCallOverlay({
 }
 
 /** The composer's live-call trigger; hidden when no handler or while talk buttons show. */
-export function LiveCallButton({
-  onOpen,
-  disabled,
-}: {
-  onOpen?: () => void;
-  disabled?: boolean;
-}) {
+export function LiveCallButton({ onOpen, disabled }: { onOpen?: () => void; disabled?: boolean }) {
   const { t } = useLingui();
   if (!onOpen) return null;
   return (

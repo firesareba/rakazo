@@ -60,12 +60,10 @@ export function liveCallWithAudio(
       socket.send(frame.buffer as ArrayBuffer);
     },
     endTurn() {
-      if (socket.readyState === WebSocket.OPEN)
-        socket.send(JSON.stringify({ type: "endTurn" }));
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "endTurn" }));
     },
     interrupt() {
-      if (socket.readyState === WebSocket.OPEN)
-        socket.send(JSON.stringify({ type: "interrupt" }));
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "interrupt" }));
       player.flush();
     },
     close() {

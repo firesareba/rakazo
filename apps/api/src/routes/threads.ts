@@ -10,7 +10,6 @@ import {
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor, CardAnswer } from "@rakazo/contracts";
-import { openLiveForCall, closeLiveForCall, liveTranscriptSink } from "../calls/live-session.js";
 import { sendHasContent } from "@rakazo/contracts";
 import {
   CALL_CLIENT_NONCE_PREFIX,
@@ -36,6 +35,7 @@ import {
 } from "@rakazo/db";
 import { HANG_UP_PROMPT } from "../bots/hidden-turns.prompt.js";
 import { assertTeachingSendAllowed } from "../bots/taught-skills.js";
+import { closeLiveForCall, liveTranscriptSink, openLiveForCall } from "../calls/live-session.js";
 import {
   createRoutineTestRun,
   routineTestRunNonce,

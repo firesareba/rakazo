@@ -2,7 +2,6 @@ import type { LiveVoiceEvent, LiveVoiceSession } from "@rakazo/adapter-kit";
 import * as adapters from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { VoiceDeps } from "./voice.js";
 import {
   attachLivePipe,
   closeLiveForCall,
@@ -10,6 +9,7 @@ import {
   liveTranscriptSink,
   openLiveForCall,
 } from "./live-session.js";
+import type { VoiceDeps } from "./voice.js";
 
 const actor = { userId: "user-1", spaceId: "space-1" } as Actor;
 
@@ -70,7 +70,9 @@ function scriptedSession() {
   };
 }
 
-function deps(overrides: { bot?: unknown; preference?: unknown; openLive?: unknown } = {}): VoiceDeps {
+function deps(
+  overrides: { bot?: unknown; preference?: unknown; openLive?: unknown } = {},
+): VoiceDeps {
   return {
     prisma: {
       bot: { findFirst: vi.fn().mockResolvedValue(overrides.bot ?? null) },
@@ -150,7 +152,9 @@ describe("openLiveForCall", () => {
   });
 
   it("reports the error the provider refused with", async () => {
-    liveProvider(vi.fn().mockRejectedValue(new Error("The voice session did not connect in time.")));
+    liveProvider(
+      vi.fn().mockRejectedValue(new Error("The voice session did not connect in time.")),
+    );
     await expect(openLiveForCall(deps(), actor, { callId: "call-4" })).resolves.toEqual({
       ok: false,
       refusal: "The voice session did not connect in time.",
@@ -220,9 +224,7 @@ describe("liveTranscriptSink", () => {
         prisma: {
           $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
             work({
-              $queryRaw: vi
-                .fn()
-                .mockResolvedValue([{ bypass: null, key: null, login: "test" }]),
+              $queryRaw: vi.fn().mockResolvedValue([{ bypass: null, key: null, login: "test" }]),
               $executeRaw: vi.fn().mockResolvedValue(1),
               thread: {
                 update: vi
