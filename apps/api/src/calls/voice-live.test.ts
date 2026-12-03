@@ -190,7 +190,7 @@ describe("relay", () => {
     expect(session.texts).toEqual(["ping"]);
     expect(session.endTurns).toBe(1);
     expect(session.interrupts).toBe(1);
-    actions.onClose?.();
+    actions.onClose?.({} as CloseEvent, ws);
     expect(session.closed).toBe(1);
   });
 });
