@@ -1,6 +1,6 @@
 import { NoVoiceConfigured } from "@rakazo/adapters";
 import type { LiveVoiceEvent, LiveVoiceSession } from "@rakazo/adapter-kit";
-import { upgradeWebSocket } from "hono/ws";
+import { upgradeWebSocket } from "@hono/node-server";
 import type { Context, Hono } from "hono";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import type { Actor } from "@rakazo/contracts";
@@ -190,5 +190,10 @@ function encodeServerFrame(event: LiveVoiceEvent): string | Uint8Array {
     case "closed":
       return JSON.stringify({ type: "closed", reason: event.reason } satisfies
         LiveVoiceServerFrame);
+    default: {
+      const unhandled: never = event;
+      return JSON.stringify({ type: "error", message: String(unhandled) } satisfies
+        LiveVoiceServerFrame);
+    }
   }
 }
