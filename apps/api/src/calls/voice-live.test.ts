@@ -16,6 +16,7 @@ function deps(overrides: { bot?: unknown; preference?: unknown } = {}): VoiceDep
   return {
     prisma: {
       bot: { findFirst: vi.fn().mockResolvedValue(overrides.bot ?? null) },
+      spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
       userVoicePreference: {
         findFirst: vi.fn().mockResolvedValue(
           overrides.preference === undefined

@@ -82,7 +82,8 @@ async function botPersona(
 
 /**
  * Live voice calls: one WebSocket per call, proxied by the server so the provider key never
- * reaches the browser.
+ * reaches the browser. Refusal before the upgrade is an HTTP response; a session that cannot
+ * start closes the socket with the reason as its close text.
  */
 export function mountVoiceLiveRoutes(
   app: Hono,
@@ -90,23 +91,38 @@ export function mountVoiceLiveRoutes(
   authenticate: (c: Context) => Promise<Actor | null>,
   env: Parameters<typeof isTrustedOrigin>[1],
 ) {
+  app.use("/api/voice/live", async (c, next) => {
+    if (crossSiteCookieRequest(c.req.raw, env)) {
+      return c.text("Request origin is not allowed.", 403);
+    }
+    const actor = await authenticate(c);
+    if (!actor) return c.text("Unauthorized", 401);
+    c.set(LIVE_ACTOR, actor);
+    return next();
+  });
+
   app.get(
     "/api/voice/live",
-    upgradeWebSocket(async (c) => {
-      if (crossSiteCookieRequest(c.req.raw, env)) {
-        return new Response("Request origin is not allowed.", { status: 403 });
-      }
-      const actor = await authenticate(c);
-      if (!actor) return new Response("Unauthorized", { status: 401 });
-      const started = await startLiveVoiceSession(deps, actor, {
-        botId: optionalParam(c, "botId"),
-        voiceId: optionalParam(c, "voiceId"),
-        signal: c.req.raw.signal,
-      });
-      if ("refusal" in started) return new Response(started.refusal, { status: 400 });
-      return relay(started.session, started.provider, started.voiceId);
-    }),
+    upgradeWebSocket((c) => liveEvents(c, deps)),
   );
+}
+
+const LIVE_ACTOR = "liveVoiceActor";
+
+async function liveEvents(c: Context, deps: VoiceDeps) {
+  const actor = c.get(LIVE_ACTOR) as Actor;
+  const started = await startLiveVoiceSession(deps, actor, {
+    botId: optionalParam(c, "botId"),
+    voiceId: optionalParam(c, "voiceId"),
+    signal: c.req.raw.signal,
+  });
+  if ("refusal" in started) {
+    return {
+      onOpen: (_event: unknown, ws: { close: (code?: number, reason?: string) => void }) =>
+        ws.close(4000, started.refusal),
+    };
+  }
+  return relay(started.session, started.provider, started.voiceId);
 }
 
 function optionalParam(c: Context, name: string): string | undefined {
@@ -173,10 +189,10 @@ function parseClientFrame(raw: string): LiveVoiceClientFrame | undefined {
 }
 
 /** Audio frames travel as raw bytes; everything else as one small JSON frame. */
-function encodeServerFrame(event: LiveVoiceEvent): string | Uint8Array {
+function encodeServerFrame(event: LiveVoiceEvent): string | Uint8Array<ArrayBuffer> {
   switch (event.kind) {
     case "audio":
-      return event.pcm;
+      return event.pcm as Uint8Array<ArrayBuffer>;
     case "inputTranscript":
       return JSON.stringify({ type: "inputTranscript", text: event.text } satisfies
         LiveVoiceServerFrame);
