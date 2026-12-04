@@ -93,11 +93,11 @@ Xcode-27-era facts to build against (verified post-September 2026):
 
 ## Known gaps in the current code (fix before or alongside Phase 1)
 
-1. **Call ownership check on the live route (SECURITY, must fix first):** `voice-live.ts`
-   attaches to `?callId=…` without verifying that caller owns that call. The session registry
-   is keyed by callId alone, so a guessed/stolen callId could attach a foreign pipe. Fix:
-   resolve the callId against the caller's thread/bot ownership before `attachLivePipe`
-   (mirror how `answerCall` resolves `resolveThreadTarget`), and add tests for the refusal.
+1. **Call ownership check on the live route (SECURITY) — FIXED, deployed.** The route resolves
+   the callId against the caller's own calls: `callerOwnsCall` (`live-session.ts`) maps the
+   call-request message's clientNonce to its bot and requires the bot to be in the actor's
+   space; `voice-live.ts` refuses with close 4001 otherwise. Tests cover admit/foreign-space/
+   unknown-call/no-bot. Image `gemini-live-own1` on the VPS.
 2. Pipe-level rate/size guards exist implicitly via the base64/WS layers; add explicit frame
    size + rate tests in the adversarial pass rather than ad-hoc guards.
 3. The transcript sink persists user turns as `role: "user"` with the *answering* user as
