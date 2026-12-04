@@ -33,7 +33,16 @@ continuous duplex.
   (`live-session.ts`), so the mobile app's calls already carry the live model's voice — the
   only thing the native transport adds is the continuous/barge-in experience
 
-## Phase 1 — iOS transport (do this first; it de-risks the audio core)
+## STATUS UPDATE (handoff continuation, this branch)
+
+- **Phase 1 DONE + builds green in Xcode** (`tools.xcode.BuildProject`, iOS 27.2 simulator destination, `Rakazo.xcworkspace`). New module `apps/mobile/modules/rakazo-live-audio/`:
+  - `ios/LiveAudioSession.swift` — capture tap → 16 kHz int16 frames → socket; socket audio → 24 kHz int16 → `AVAudioPlayerNode` gapless scheduling with flush; session never configures the audio session
+  - `ios/RakazoLiveAudioModule.swift` — `start(url, headers, ownsAudioSession)` / `stop()` + `onFrame`/`onClosed` events (emit labels `event:payload:`; every path returns a status string)
+  - `src/LiveAudioModule.ts` + `src/index.ts` — deferred, test-safe bridge; throws never at import (tests import the module path twice → resolve via `requireNativeModule` lazily in a try/catch)
+- **Phase 2 DONE + tests green** — `apps/mobile/lib/calls/call-session.ts` starts the pipe on call connect (url from `liveApi.apiBase` + the callId), suppresses the turn-based mic while a pipe is live, falls back to the turn flow on session error/close, detaches on hang-up; the native module is loaded via dynamic `import()` so the 493 call tests still pass
+- Build lessons for whoever continues: `emit` needs argument labels; `AVAudioInputNode`/`AVAudioMixerNode` expose formats via `outputFormat(forBus:)`; scheduling is `AVAudioTime(sampleTime:atRate:)` with the player's current sample time read via `lastRenderTime`/`playerTime(alphabet:)`; one-shot conversion is `convert(toto:from:)` (throws), NOT the block form; socket frames are `.data(...)`; sim needs a runtime installed (`xcodebuild -downloadPlatform iOS`), a device created/booted, and the MCP workspace approved via XcodeOpenWorkspace
+
+## Phase 1 reference (original scope, now built)
 
 Where: extend `apps/mobile/modules/rakazo-notifications/` (or add a sibling module
 `rakazo-live-audio` if mixing concerns cleaner — keep notifications/calls concerns split;
