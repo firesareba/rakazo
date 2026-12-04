@@ -12,6 +12,7 @@ import {
   NoVoiceConfigured,
   OPENAI_COMPATIBLE_VOICE_PROVIDER_ID,
   openAiCompatibleVoiceServer,
+  pcmToWav,
   resolveVoiceKey,
   serializeOpenAiCompatibleVoiceSecret,
   VoiceProviderUnavailableError,
@@ -46,6 +47,7 @@ import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { readBoundedBody } from "../http/http-body.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
 import type { DeploymentVoice } from "../voice/deployment-config.js";
+import { liveSessionFor, runLiveTurn } from "./live-session.js";
 import { hasDeploymentVoiceConsent } from "../voice/deployment-consent.js";
 import { voiceHttpError } from "../voice/http-errors.js";
 import { TRANSCRIBE, withSpeechCost } from "../voice/operator-cost.js";
@@ -757,6 +759,19 @@ export async function synthesizeVoice(
   },
 ) {
   input.signal?.throwIfAborted();
+  // A call with a live session speaks through it: one session per call, whatever surface
+  // is holding it, so a turn-based call client gets the live model's voice like the rest.
+  const live = input.callId ? liveSessionFor(input.callId) : undefined;
+  if (live) {
+    const turn = await runLiveTurn(input.callId!, { text: input.text }, input.signal);
+    if (turn) {
+      const pcm = turn.audio.length ? Buffer.concat(turn.audio) : Buffer.alloc(0);
+      return {
+        bytes: new Uint8Array(pcmToWav(pcm, { sampleRate: 24000, channels: 1 })),
+        mimeType: "audio/wav" as const,
+      };
+    }
+  }
   const target = await resolveVoiceTarget(deps, actor, input);
   const text = input.text.trim();
   if (!text) throw new ORPCError("BAD_REQUEST", { message: "Nothing to speak." });
@@ -793,6 +808,17 @@ export async function transcribeVoice(
   },
 ) {
   input.signal?.throwIfAborted();
+  // The call's live session transcribes the user's turn itself, on the same session the
+  // reply is spoken from; the client keeps its existing shape.
+  const live = input.callId ? liveSessionFor(input.callId) : undefined;
+  if (live) {
+    const turn = await runLiveTurn(
+      input.callId!,
+      { audio: input.audio, sampleRate: 16000 },
+      input.signal,
+    );
+    if (turn?.text !== undefined) return { text: turn.text };
+  }
   const loaded = await loadDefaultVoiceCredential(
     deps,
     actor,

@@ -79,6 +79,8 @@ export type LivePipeFrame =
   | { kind: "audio"; pcm: Uint8Array }
   | { kind: "inputTranscript"; text: string }
   | { kind: "outputTranscript"; text: string }
+  | { kind: "turnComplete" }
+  | { kind: "interrupted" }
   | { kind: "closing" };
 
 interface LiveCallSession {
@@ -211,6 +213,83 @@ export function liveSessionFor(callId: string): LiveVoiceSession | undefined {
   return entry && !entry.closed ? entry.session : undefined;
 }
 
+/** One spoken turn through the call's session: audio or text in, the spoken reply back. */
+export interface LiveTurnResult {
+  /** What the user said, when the turn was audio; undefined for a text turn. */
+  text?: string;
+  audio: Uint8Array[];
+}
+
+/**
+ * Runs one turn through a call's live session and collects its reply. Turn-based clients
+ * (the mobile call screen, any client holding a call without a streaming pipe) use it to
+ * reach the same session the streaming pipes use, so the model hears and speaks every turn
+ * no matter which surface is on the call.
+ */
+export async function runLiveTurn(
+  callId: string,
+  input: { audio?: Uint8Array; sampleRate?: number; text?: string },
+  signal?: AbortSignal,
+): Promise<LiveTurnResult | undefined> {
+  const entry = sessions.get(callId);
+  if (!entry || entry.closed) return undefined;
+  const { session } = entry;
+  return new Promise<LiveTurnResult>((resolve, reject) => {
+    const audio: Uint8Array[] = [];
+    let text: string | undefined;
+    let settled = false;
+    const attached = attachLivePipe(callId, (frame) => {
+      if (settled) return;
+      switch (frame.kind) {
+        case "audio":
+          audio.push(frame.pcm);
+          break;
+        case "inputTranscript":
+          text = frame.text;
+          break;
+        case "interrupted":
+        case "turnComplete":
+          finish();
+          break;
+        case "closing":
+        case "closed":
+          void frame;
+          finish();
+          break;
+        default:
+          break;
+      }
+    });
+    if (!attached) {
+      resolve({ audio });
+      return;
+    }
+    const onAbort = () => finish();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    function finish() {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      attached.detached();
+      resolve({ text, audio });
+    }
+    try {
+      if (input.audio) {
+        session.sendAudio({
+          pcm: input.audio,
+          sampleRate: (input.sampleRate ?? 16000) as 16000,
+        });
+        session.endTurn();
+      } else if (input.text) {
+        session.sendText(input.text);
+      }
+    } catch (error) {
+      attached.detached();
+      reject(error);
+    }
+  });
+}
+
 /**
  * The single consumer of the session's events: persists the transcript turns and fans spoken
  * audio to the attached pipes. One pump per session, so the provider never sees two readers.
@@ -238,6 +317,12 @@ async function pump(entry: LiveCallSession): Promise<void> {
           break;
         case "closing":
           for (const pipe of [...entry.pipes]) pipe({ kind: "closing" });
+          break;
+        case "turnComplete":
+          for (const pipe of [...entry.pipes]) pipe({ kind: "turnComplete" });
+          break;
+        case "interrupted":
+          for (const pipe of [...entry.pipes]) pipe({ kind: "interrupted" });
           break;
         case "closed":
           closeLiveForCall(entry.callId);
