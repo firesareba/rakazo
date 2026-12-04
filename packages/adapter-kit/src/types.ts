@@ -1081,9 +1081,26 @@ export type LiveVoiceEvent =
   | { kind: "outputTranscript"; text: string }
   | { kind: "interrupted" }
   | { kind: "turnComplete" }
+  | { kind: "toolCall"; call: LiveToolCall }
   /** The provider will end the session soon, usually at a session-length limit. */
   | { kind: "closing" }
   | { kind: "closed"; reason?: string };
+
+/** A tool the live session can call, declared in the provider's own shape. */
+export interface LiveToolDeclaration {
+  name: string;
+  description: string;
+  /** JSON schema of the arguments, as the agent's tool definitions declare them. */
+  parameters: Record<string, unknown>;
+}
+
+/** One tool call the live session requested. */
+export interface LiveToolCall {
+  /** Provider call id: dedupe on this, and answer with it. */
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
 
 /** A live duplex voice session. Close it from either side; events() then finishes. */
 export interface LiveVoiceSession {
@@ -1095,6 +1112,8 @@ export interface LiveVoiceSession {
   endTurn(): void;
   /** Stops the provider's speech when the user starts talking over it. */
   interrupt(): void;
+  /** Answers a tool call the session requested; the provider speaks the result. */
+  respondToolResult(call: LiveToolCall, result: string): void;
   close(): void;
   events(): AsyncGenerator<LiveVoiceEvent, void, undefined>;
 }

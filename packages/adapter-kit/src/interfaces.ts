@@ -771,6 +771,8 @@ export interface LiveVoiceRequest {
   model?: string;
   /** Optional persona instruction for the session, set at connect time. */
   systemInstruction?: string;
+  /** Tools the session may call, in the provider-neutral declaration shape. */
+  tools?: LiveToolDeclaration[];
   signal?: AbortSignal;
 }
 

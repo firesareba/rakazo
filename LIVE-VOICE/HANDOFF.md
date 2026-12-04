@@ -1,0 +1,72 @@
+# HANDOFF — Phase 5 (tools in live duplex) + finish iOS
+
+Paste this entire file to a fresh agent. It is self-contained. Everything marked VERIFIED was
+directly executed and observed; everything marked UNVERIFIED must be treated as unknown, not
+as fact. Do not infer past the documented state — read the named files.
+
+---
+
+## 1. Goal (owner's standing order, non-negotiable)
+
+Full-duplex Gemini Live voice calls on iOS **with the agent's tools and approvals working
+mid-conversation**. The owner's words: "Not sideloading for dumb duplex." Duplex without tool
+execution is NOT shippable, even if the audio path is perfect.
+
+## 2. Environment facts (VERIFIED)
+
+- Fork: `/Users/simha/rakazo`, branch `gemini-live-voice`, remote `origin = https://github.com/firesareba/rakazo.git`. ALWAYS push from the Mac (VPS has no GitHub credentials).
+- The Mac's node is a homebrew install (v26.14.0). Use `npx --yes pnpm@12 ...` for everything pnpm. Local `pnpm` is NOT on PATH and corepack enable needs sudo.
+- VPS: `ssh ubuntu@163.192.21.2` (or `ubuntu@100.79.98.34` over tailscale). Build/test checkout: `/home/ubuntu/rakazo-src` (same branch, node_modules + generated Prisma client present). Deploy target: `/home/ubuntu/rakazo` (published-images compose: `docker-compose.images.yml` + `.env`).
+- Xcode 27.2.2 + iOS 27.2 simulator runtime installed; booted device "iPhone 17 Pro". Xcode MCP open as `workspace-05JSxHaEEY` for `/Users/simha/rakazo/apps/mobile/ios/Rakazo.xcworkspace`, scheme `Rakazo`. Build via `tools.xcode.BuildProject({workspaceIdentifier:"workspace-05JSxHaEEY"})`. If Xcode restarts, re-do `XcodeOpenWorkspace({path:...})` and re-create/boot a simulator.
+- Deploy .env flags already set: `MCP_ALLOW_HTTP=true`, `PHONE_CALLS_ENABLED=true`, image tag `gemini-live-mobile1`. New tags deploy via `sed -i` on `RAKAZO_IMAGE_TAG` + `docker compose --env-file .env -f docker-compose.images.yml up -d --pull never` + `curl -s http://127.0.0.1:3100/internal/health` (expect `ok:true`).
+
+## 3. Completed and verified (do not redo)
+
+**Server (committed + deployed as `gemini-live-mobile1`):**
+- `apps/api/src/calls/live-session.ts` — session-per-call registry (Map<callId>), single pump consuming the provider session's events, pipe fan-out, `runLiveTurn` for turn-based clients, `liveTranscriptSink` (idempotent thread messages, clientNonce `call:<id>:live-{user,model}:<n>`), `closeLiveForCall`, and `callerOwnsCall` (fixes a real security hole: the route trusts caller-supplied callIds; it now resolves the call-request message's bot against the actor's space before attaching).
+- `apps/api/src/routes/threads.ts` — answerCall opens the session (with the transcript sink); endCall closes it.
+- `apps/api/src/calls/voice-live.ts` — the WS pipe route `/api/voice/live?callId=…` (origin + session auth in middleware; attach after ownership check; binary 16k PCM up, JSON frames down).
+- `apps/api/src/calls/voice.ts` — turn-based call legs (`transcribeVoice`, `synthesizeVoice`) run through the call's live session when one exists.
+- Tests: 142 green in `apps/api/src/calls/` + threads suites. Typecheck clean except 2 pre-existing errors in `packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` (they fail on upstream main — do not "fix").
+
+**iOS client (committed, Xcode build green, 493/493 mobile call tests green):**
+- `apps/mobile/modules/rakazo-live-audio/` — the native module: `ios/LiveAudioSession.swift` (AVAudioEngine tap → 16 kHz int16 → socket; socket 24 kHz → AVAudioPlayerNode gapless scheduling; flush on interrupt; NEVER configures the audio session), `ios/RakazoLiveAudioModule.swift` (start/stop + onFrame/onClosed events; emit uses argument labels `event:payload:`; every path returns a status string), `src/LiveAudioModule.ts` + `src/index.ts` (lazy native resolution via try/catch so vitest never loads native code).
+- `apps/mobile/lib/calls/call-session.ts` — pipe starts on call connect, turn-based mic suppressed while a pipe is live, fallback to turn flow on session end, detach on hang-up. The module loads via dynamic `import()` (tests break otherwise).
+
+**Swift/Xcode traps hit and solved (VERIFIED, do not rediscover):**
+- `AVAudioInputNode`/`AVAudioMixerNode` have no `.format` — use `outputFormat(forBus: 0)`.
+- `AVAudioConverter`: one-shot is `convert(tato:from:)` (throws), NOT the block form.
+- Player scheduling: `AVAudioTime(sampleTime:atRate:)`, seeded from `player.lastRenderTime` → `playerTime(forNodeTime:)` → `.sampleTime`; flush sets the seed to nil.
+- WebSocket frames: `.data(...)`; sim needs runtime installed (`xcodebuild -downloadPlatform iOS`), a created/booted device, and the MCP workspace approved.
+
+## 4. Committed-but-UNVERIFIED work in progress (Phase 5 contract + adapter)
+
+These commits are on the branch but have NOT been compiled/tested — verify first, fix if needed:
+- `adapter-kit`: `LiveToolDeclaration` `{name, description, parameters}`, `LiveToolCall {id, name, arguments}`, session method `respondToolResult(call, result)`, event `{kind:"toolCall", call}`, and `tools?: LiveToolDeclaration[]` on `LiveVoiceRequest`.
+- `packages/adapters/src/providers/voice/gemini-live/gemini-live-voice.ts`: setup frame sends `tools: [{functionDeclarations}]`; tool calls parsed from BOTH `toolCall.functionCalls` and `serverContent.modelTurn.parts[].functionCall`, deduped per session by call id (`seenCalls`); `respondToolResult` sends `toolResponse.functionResponses`.
+
+First action: `cd /home/ubuntu/rakazo-src && npx --yes pnpm@12 --filter @rakazo/adapters exec tsc --noEmit` and fix whatever falls out.
+
+## 5. THE REMAINING WORK — dispatcher in `apps/api/src/calls/live-session.ts`
+
+**Read this file first — do NOT grep for it, READ it:** `packages/adapters/src/runs/assembly/run-assembly.ts`, function `assembleRunTurn`. That is where the real `executeTool` is constructed. The parameter type (VERIFIED at `packages/adapter-kit/src/types.ts:828`) is:
+```ts
+executeTool?: (name, args, executionId, route?, observer?) => Promise<unknown>
+```
+and the call chain (VERIFIED, `packages/adapters/src/runs/executor/executor.ts`): `createRunExecutor(deps)` → `continueRun` → `assembleRunTurn(services, hold)` → `runModelTurn(services, hold, turn)`.
+
+Then implement, in this order:
+1. **Declaration set at session open**: build `LiveToolDeclaration[]` from the bot's tool set — start from `builtinAgentTools` (`packages/adapters/src/tools/builtin.tool-definition.ts`, VERIFIED to be the master ConnectorTool list) minus the bot's `disabledBuiltinTools`. Exclude computer/screen and upload tools (cannot complete inside a live turn). Pass to `openLive` in `openLiveForCall`.
+2. **Dispatcher in `pump()`**: on `{kind:"toolCall"}` → execute via the real executeTool from `assembleRunTurn` (scoped to the call owner's actor/bot), answer with `session.respondToolResult(call, JSON.stringify(result))`. Tool errors return a structured error string into the session (the model speaks a graceful failure), never drop the call.
+3. **Approvals**: interactive approval cards cannot block a voice turn. Approved design (from `LIVE-VOICE/MOBILE-PLAN.md` §Phase 5): the session speaks the approval prompt, holds a bounded window, any `interrupt` cancels, silence approves. Destructive/high-risk tools keep an interactive veto — flag which tools, don't decide alone.
+4. **Dedupe** is already in the adapter — do not add a second dedupe layer.
+5. **Tests** (`apps/api/src/calls/live-session.test.ts` style): declaration shape, dispatch once, approval-cancel, error path, no cross-account reach.
+
+## 6. Then (owner's explicit sequence)
+1. Build + deploy the image; run a real iOS duplex call with a tool-backed action and observe: declaration, single dispatch, approval, spoken result, thread history.
+2. Multi-agent code review: spawn review subagents WITH web search, explicitly instructed to weight sources from the **past 4 months only**. Iterate until no errors remain.
+3. Then (and only then) the 5-layer audit in `LIVE-VOICE/PR-GATE.md` and the single PR to `elie222/rakazo` — with the owner's explicit approval. There is currently a CLOSED PR (#7654); never re-open or re-send anything upstream without approval.
+4. Android parity (`RakazoCallService`) is explicitly OUT of scope for now — iOS only.
+
+## 7. Known good state to return to
+If anything is broken irrecoverably: the branch is fully pushed; `LIVE-VOICE/` holds the architecture, mobile plan, testing matrix, operations, and PR gate docs that this handoff references. The deployed server image `gemini-live-mobile1` on the VPS is the last known-good container. Xcode builds from the Mac were green at commit `1e58fe9fb` (call wiring) plus the unverified adapter work above.

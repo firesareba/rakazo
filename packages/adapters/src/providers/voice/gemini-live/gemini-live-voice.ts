@@ -1,6 +1,8 @@
 import type {
   AdapterContext,
   AdapterDescriptor,
+  LiveToolCall,
+  LiveToolDeclaration,
   LiveVoiceAudioFrame,
   LiveVoiceEvent,
   LiveVoiceRequest,
@@ -54,6 +56,8 @@ export class GeminiLiveSession implements LiveVoiceSession {
   private readonly pending: LiveVoiceEvent[] = [];
   private readonly waiters: Array<() => void> = [];
   private finished = false;
+  /** Calls already delivered upstream: Gemini Live delivers some calls twice. */
+  private readonly seenCalls = new Set<string>();
 
   constructor(
     private readonly request: LiveVoiceRequest,
@@ -96,6 +100,19 @@ export class GeminiLiveSession implements LiveVoiceSession {
             setup: {
               model: `models/${this.request.model || DEFAULT_LIVE_MODEL}`,
               generationConfig,
+              ...(this.request.tools?.length
+                ? {
+                    tools: [
+                      {
+                        functionDeclarations: this.request.tools.map((tool) => ({
+                          name: tool.name,
+                          description: tool.description,
+                          parameters: tool.parameters,
+                        })),
+                      },
+                    ],
+                  }
+                : {}),
               ...(this.request.systemInstruction
                 ? { systemInstruction: { parts: [{ text: this.request.systemInstruction }] } }
                 : {}),
@@ -131,6 +148,20 @@ export class GeminiLiveSession implements LiveVoiceSession {
 
   endTurn(): void {
     this.send({ realtimeInput: { audioStreamEnd: true } });
+  }
+
+  respondToolResult(call: LiveToolCall, result: string): void {
+    this.send({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: call.id,
+            name: call.name,
+            response: { result },
+          },
+        ],
+      },
+    });
   }
 
   interrupt(): void {
