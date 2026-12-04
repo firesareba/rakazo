@@ -1,5 +1,6 @@
 import { ph, t } from "@lingui/core/macro";
 import type { BotAvatarSet } from "@rakazo/contracts";
+import type { LiveAudioFrame } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import type { CallExchange } from "@rakazo/core";
 import {
   AiConsentBlocked,
@@ -145,6 +146,10 @@ let onDevice: boolean | null = null;
 let recognitionFailures = 0;
 /** A microphone session is starting or running. */
 let micOpen = false;
+/** The native live duplex pipe while a call has one; null once the fallback resumes. */
+let livePipe: { remove(): void } | undefined;
+/** The API context the pipe connects with, captured when the call starts. */
+let liveApi: ApiRequestContext | undefined;
 /** True from ringing until the start cue ends: nothing may open the microphone before the greeting. */
 let opening = false;
 let guardTimer: ReturnType<typeof setTimeout> | null = null;
@@ -230,9 +235,6 @@ export function startCall(
   onDevice = null;
   recognitionFailures = 0;
   micOpen = false;
-  /** The live duplex pipe, while a call has one; null once the fallback resumes. */
-  livePipe: { remove(): void } | undefined = undefined;
-  liveApi: ApiRequestContext | undefined = undefined;
   spokenMemory.clear();
   replySpeech.clear();
   streamRunId = null;
@@ -293,7 +295,11 @@ export function hangUp(): void {
 export function endCall(): void {
   livePipe?.remove();
   livePipe = undefined;
-  stopLiveAudio();
+  // Deferred so tests and unsupported platforms never load the native module; the pipe
+  // dies with the call even if this ever failed to load.
+  void import("../../modules/rakazo-live-audio/src/LiveAudioModule")
+    .then(({ stopLiveAudio }) => stopLiveAudio())
+    .catch(() => undefined);
   // The bot's own end_call already closed the call server-side; only a caller hang-up
   // has to say so. Fire and forget: the card is going away either way.
   if (state && !botEndedCall) {
@@ -431,30 +437,28 @@ function startLivePipe(): void {
     if (liveApi) void listen();
     return;
   }
-  const url = `${liveApi.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
-  const pipe = startLiveAudio(
-    {
-      url,
-      headers: liveApi.headers,
-      // Never configure the session: a CallKit call has the system owning it, and an
-      // in-app call has expo-audio's. This pipe only rides whatever is active.
-      ownsAudioSession: false,
-    },
-    (frame) => {
-      if (frame.kind === "ready") set({ phase: "listening", caption: "" });
-      if (frame.kind === "inputTranscript") set({ heard: frame.text });
-      if (frame.kind === "closed" || frame.kind === "error") {
-        livePipe?.remove();
+  const api = liveApi;
+  const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
+  // Deferred so tests and unsupported platforms never load the native module.
+  void import("../../modules/rakazo-live-audio/src/LiveAudioModule").then(({ startLiveAudio }) => {
+    const pipe = startLiveAudio(
+      { url, headers: api.headers, ownsAudioSession: false },
+      (frame: LiveAudioFrame) => {
+        if (frame.kind === "ready") set({ phase: "listening", caption: "" });
+        if (frame.kind === "inputTranscript") set({ heard: frame.text });
+        if (frame.kind === "error") {
+          livePipe?.remove();
+          livePipe = undefined;
+          void listen();
+        }
+      },
+      () => {
         livePipe = undefined;
         void listen();
-      }
-    },
-    () => {
-      livePipe = undefined;
-      void listen();
-    },
-  );
-  livePipe = pipe;
+      },
+    );
+    livePipe = pipe;
+  });
 }
 
 /** Opens one microphone session, unless one is already running or the call is muted. */

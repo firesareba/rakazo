@@ -1,6 +1,4 @@
-import { NativeEventEmitter, requireNativeModule } from "expo-modules-core";
-import { Platform } from "react-native";
-import type { EventSubscription } from "expo-modules-core";
+import { Platform, requireNativeModule } from "expo-modules-core";
 
 /**
  * The native live voice pipe: one mic stream up and one provider audio stream back, over the
@@ -8,7 +6,18 @@ import type { EventSubscription } from "expo-modules-core";
  * carries frames and state.
  */
 
-const native = Platform.OS === "ios" ? requireNativeModule<RakazoLiveAudioNative>("RakazoLiveAudio") : null;
+/** Resolved on first use so tests, web and unsupported platforms import this file cleanly. */
+let native: RakazoLiveAudioNative | null | undefined;
+
+function liveAudioNative(): RakazoLiveAudioNative | null {
+  if (native !== undefined) return native;
+  try {
+    native = Platform.OS === "ios" ? requireNativeModule<RakazoLiveAudioNative>("RakazoLiveAudio") : null;
+  } catch {
+    native = null;
+  }
+  return native;
+}
 
 /** What the native layer reports during a call. */
 export type LiveAudioFrame =
@@ -35,16 +44,16 @@ export function startLiveAudio(
   start: LiveAudioStart,
   onFrame: (frame: LiveAudioFrame) => void,
   onClosed: (reason: string) => void,
-): EventSubscription | undefined {
-  if (!native) return undefined;
-  const emitter = new NativeEventEmitter(native);
-  const frameSub = emitter.addListener("onFrame", (event: Record<string, unknown>) => {
+): { remove(): void } | undefined {
+  const nativeModule = liveAudioNative();
+  if (!nativeModule) return undefined;
+  const frameSub = nativeModule.addListener("onFrame", (event: unknown) => {
     onFrame(event as LiveAudioFrame);
   });
-  const closeSub = emitter.addListener("onClosed", (event: { reason?: string }) => {
+  const closeSub = nativeModule.addListener("onClosed", (event: { reason?: string }) => {
     onClosed(event.reason ?? "");
   });
-  const result = native.start(start.url, start.headers ?? {}, start.ownsAudioSession ?? false);
+  const result = nativeModule.start(start.url, start.headers ?? {}, start.ownsAudioSession ?? false);
   if (result !== "ok" && result !== "already-starting") {
     frameSub.remove();
     closeSub.remove();
@@ -60,10 +69,11 @@ export function startLiveAudio(
 }
 
 export function stopLiveAudio(): void {
-  native?.stop();
+  liveAudioNative()?.stop();
 }
 
 interface RakazoLiveAudioNative {
   start(url: string, headers: Record<string, string>, ownsAudioSession: boolean): string | null;
   stop(): void;
+  addListener(name: string, listener: (event: never) => void): { remove(): void };
 }
