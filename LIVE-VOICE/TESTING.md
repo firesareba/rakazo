@@ -1,0 +1,73 @@
+# Testing Plan — Live Voice (C)
+
+Rule: everything that can run in the simulator runs there (automated, in the loop); only the
+things the simulator genuinely cannot render go to the device, and those go in **one bounded
+sign-off pass per build**, not per change.
+
+## Layer 1 — Automated, simulator + CI, run on every push
+
+Server (runs in the VPS checkout, and in CI when the PR is opened):
+```bash
+cd /home/ubuntu/rakazo-src   # == the fork at branch gemini-live-voice
+npx --yes pnpm@12 --filter @rakazo/api exec vitest run src/calls/ src/routes/threads.test.ts
+npx --yes pnpm@12 --filter @rakazo/adapters exec vitest run src/voice/voice-factory.test.ts \
+  src/voice/voice-conformance.test.ts src/providers/voice/gemini-live/ src/mcp/
+npx --yes pnpm@12 --filter @rakazo/api exec tsc --noEmit        # 2 pre-existing stripe errors are expected
+npx --yes pnpm@12 --filter @rakazo/adapters exec tsc --noEmit
+npx --yes pnpm@12 exec biome check <changed files>              # ^^^ AGENTS.md requires biome clean
+```
+Baseline to preserve: **126 green in `apps/api/src/calls/`** (incl. `live-session.test.ts`:
+lifecycle, pipes, persistence, turns, refusals), 52 green in the voice suites, 50 in
+conformance, factory catalog order test updated with `gemini-live`.
+
+Simulator (Xcode 27-era iOS sim; also the Android emulator where noted):
+- Mic capture is the host Mac's mic; play a file into the mic via **Simulator ▸ I/O ▸ Audio
+  Input** (BlackHole 2ch loopback) for **deterministic duplex tests**:
+  1. inject a scripted WAV (a fixed spoken query) into the sim's mic
+  2. assert the server received frames and a transcript appeared in the thread
+  3. assert audio frames came back and played (player frame count > 0)
+  4. assert barge-in flushes playback (interrupt frame → pending frames stop)
+- Transport/state machine: frame sizes and rates, socket reconnect + re-attach, endTurn
+  semantics, `closing`/`closed` handling, pipe attach/detach mid-call, second pipe joining
+  the same call session (phone sim + browser), session NOT opened when the call is not
+  answered (route refuses with close 4000)
+- Push path (simulator gets a real VoIP token and PushKit delivers real pushes in this Xcode
+  generation): push payload → report → the app's handler runs → session attaches. **The ring
+  screen itself does not render in sim** — that is device-only
+- Turn-fallback: kill the live session (or run a provider that is not live-capable) and
+  assert the call still works turn-by-turn, no crash, reconnect back to the session when it
+  returns
+
+## Layer 2 — Device sign-off pass (bounded, per build)
+
+Run the whole list in one sitting per build; nothing here needs a per-change loop.
+
+- **CallKit ring**: agent-initiated call → full-screen CallKit UI with ringtone, answer /
+  decline; lock-screen presentation; ring while another call (real phone call) arrives
+  (priority behavior)
+- **Cold launch from killed app**: VoIP push launches the terminated app, CallKit reports,
+  answer → duplex attaches
+- **Audio quality/latency**: echo cancellation sanity, barge-in response time, latency
+  measured by clap test, volume levels both ends
+- **Routing**: earpiece/speaker toggle, Bluetooth HFP (car kit or headset), device mute,
+  interruption by a real phone call and recovery after
+- **Session longevity**: a call past the provider's session cap → automatic mid-call re-open
+  (Phase 4), transcript continuity, no drop
+- **Network flap**: airplane-mode blip mid-call → re-attach; airplane mid-turn → fallback
+- **Multi-surface**: phone + desktop browser pipe on the same call; transcript appears in
+  the thread on both; ending on one device ends the call everywhere
+- **Android parity** on one physical device: foreground service held during the call,
+  incoming-call full-screen answer, microphone permission prompts, Doze/battery-optimization
+  wake, the same audio/barge-in/routing matrix
+
+## Layer 3 — Security/abuse pass (before the PR, see `PR-GATE.md`)
+
+- Unauthenticated WS to `/api/voice/live` → 401, no session created
+- Cross-site cookie request to the route → 403
+- Call-id guessing: attaching to another user's callId → refuse (session registry must be
+  keyed by callId but the route must map to the caller's own calls; implement + test)
+- Pipe spoofing / duplicate pipes from two sessions of the same user → documented behavior
+- Provider key never in any client payload (grep the wire frames; assert in tests)
+- Transcript writes are per-user/space-scoped (RLS) and idempotent (re-sent turns)
+- Push compliance: every VoIP push path ends in a reported call (Apple enforcement)
+- Depscans + the repo's `pnpm checks` + a manual diff review of every touched file before PR
