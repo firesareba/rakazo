@@ -8,6 +8,7 @@ import {
   liveSessionFor,
   liveTranscriptSink,
   openLiveForCall,
+  runLiveTurn,
 } from "./live-session.js";
 import type { VoiceDeps } from "./voice.js";
 
@@ -196,6 +197,39 @@ describe("attachLivePipe", () => {
     await vi.waitFor(() => expect(heard.length).toBe(1));
     await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("hi"));
     void first;
+  });
+});
+
+describe("runLiveTurn", () => {
+  it("sends an audio turn and collects the spoken reply", async () => {
+    const driver = scriptedSession();
+    liveProvider(vi.fn().mockResolvedValue(driver.session));
+    await openLiveForCall(deps(), actor, { callId: "call-9" });
+    const turn = runLiveTurn("call-9", { audio: new Uint8Array([1, 2]) });
+    await vi.waitFor(() => expect(driver.session.frames.length).toBe(1));
+    expect(driver.session.frames[0]).toEqual({ pcm: new Uint8Array([1, 2]), sampleRate: 16000 });
+    driver.emit({ kind: "inputTranscript", text: "the user said this" });
+    driver.emit({ kind: "audio", pcm: new Uint8Array([9, 9]), sampleRate: 24000 });
+    driver.emit({ kind: "turnComplete" });
+    await expect(turn).resolves.toEqual({
+      text: "the user said this",
+      audio: [new Uint8Array([9, 9])],
+    });
+  });
+
+  it("sends a text turn for a spoken reply", async () => {
+    const driver = scriptedSession();
+    liveProvider(vi.fn().mockResolvedValue(driver.session));
+    await openLiveForCall(deps(), actor, { callId: "call-10" });
+    const turn = runLiveTurn("call-10", { text: "Hello there." });
+    await vi.waitFor(() => expect(driver.session.texts).toEqual(["Hello there."]));
+    driver.emit({ kind: "audio", pcm: new Uint8Array([7, 7]), sampleRate: 24000 });
+    driver.emit({ kind: "turnComplete" });
+    await expect(turn).resolves.toEqual({ audio: [new Uint8Array([7, 7])] });
+  });
+
+  it("returns undefined when the call has no live session", async () => {
+    await expect(runLiveTurn("no-call", { text: "hi" })).resolves.toBeUndefined();
   });
 });
 
