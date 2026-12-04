@@ -223,12 +223,16 @@ export function startCall(
   callId = call.answered?.callId ?? newClientId();
   autoLanguage = call.autoLanguage === true;
   deps = { ...ownDeps(call.requestContext, autoLanguage), ...overrides };
+  liveApi = call.requestContext;
   switchBot = call.switchBot;
   callRunId = null;
   canTranscribe = call.transcribe ?? !autoLanguage;
   onDevice = null;
   recognitionFailures = 0;
   micOpen = false;
+  /** The live duplex pipe, while a call has one; null once the fallback resumes. */
+  livePipe: { remove(): void } | undefined = undefined;
+  liveApi: ApiRequestContext | undefined = undefined;
   spokenMemory.clear();
   replySpeech.clear();
   streamRunId = null;
@@ -266,6 +270,7 @@ async function openCall(openedCallId: string, greeting?: string): Promise<void> 
   if (!state || callId !== openedCallId || botEndedCall) return;
   hapticSuccess();
   opening = false;
+  void startLivePipe();
   if (greeting) speakAndListen(greeting);
   else void listen();
 }
@@ -286,6 +291,9 @@ export function hangUp(): void {
 }
 
 export function endCall(): void {
+  livePipe?.remove();
+  livePipe = undefined;
+  stopLiveAudio();
   // The bot's own end_call already closed the call server-side; only a caller hang-up
   // has to say so. Fire and forget: the card is going away either way.
   if (state && !botEndedCall) {
@@ -416,8 +424,43 @@ async function listen(caption = ""): Promise<void> {
   await openMic();
 }
 
+/** Attaches this call to its live voice session: mic frames up, spoken audio back, all
+ * native, with the call-side turn loop suppressed while the pipe carries the audio. */
+function startLivePipe(): void {
+  if (livePipe || !liveApi) {
+    if (liveApi) void listen();
+    return;
+  }
+  const url = `${liveApi.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
+  const pipe = startLiveAudio(
+    {
+      url,
+      headers: liveApi.headers,
+      // Never configure the session: a CallKit call has the system owning it, and an
+      // in-app call has expo-audio's. This pipe only rides whatever is active.
+      ownsAudioSession: false,
+    },
+    (frame) => {
+      if (frame.kind === "ready") set({ phase: "listening", caption: "" });
+      if (frame.kind === "inputTranscript") set({ heard: frame.text });
+      if (frame.kind === "closed" || frame.kind === "error") {
+        livePipe?.remove();
+        livePipe = undefined;
+        void listen();
+      }
+    },
+    () => {
+      livePipe = undefined;
+      void listen();
+    },
+  );
+  livePipe = pipe;
+}
+
 /** Opens one microphone session, unless one is already running or the call is muted. */
 async function openMic(): Promise<void> {
+  // The live pipe carries the audio: the turn loop's recorder would double it.
+  if (livePipe) return;
   if (state?.phase !== "listening" || micOpen || state.muted) return;
   // A code is typed on screen: the call must not hear or transcribe it. Until the thread's
   // first snapshot arrives, the call cannot tell, so it waits for that too.
