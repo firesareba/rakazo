@@ -1,0 +1,52 @@
+import ExpoModulesCore
+import AVFAudio
+
+/// The live voice pipe for one call. `start` opens the socket and streams until `stop`.
+public class RakazoLiveAudioModule: Module {
+  private var session: LiveAudioSession?
+
+  public func definition() -> ModuleDefinition {
+    Name("RakazoLiveAudio")
+
+    Events("onFrame", "onClosed")
+
+    /// Joins the call's live session: url is wss(s)://…/api/voice/live?callId=…,
+    /// headers carry the app's server auth. When ownsAudioSession is false the caller is
+    /// inside a CallKit call and the system session stays untouched.
+    Function("start") { (url: String, headers: [String: String], ownsAudioSession: Bool) in
+      guard self.session == nil else { return "already-starting" }
+      let parsed = URL(string: url)
+      guard let parsed else {
+        self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice address is invalid."])
+        return nil
+      }
+      let session = LiveAudioSession(url: parsed, headers: headers, ownsAudioSession: ownsAudioSession)
+      session.onFrame = { [weak self, weak session] frame in
+        switch frame {
+        case .ready: self?.emit(event: "onFrame", payload: ["kind": "ready"])
+        case .inputTranscript(let text): self?.emit(event: "onFrame", payload: ["kind": "inputTranscript", "text": text])
+        case .outputTranscript(let text): self?.emit(event: "onFrame", payload: ["kind": "outputTranscript", "text": text])
+        case .turnComplete: self?.emit(event: "onFrame", payload: ["kind": "turnComplete"])
+        case .interrupted: self?.emit(event: "onFrame", payload: ["kind": "interrupted"])
+        case .closing: self?.emit(event: "onFrame", payload: ["kind": "closing"])
+        case .closed(let reason): self?.emit(event: "onClosed", payload: ["reason": reason ?? ""])
+        case .error(let message): self?.emit(event: "onFrame", payload: ["kind": "error", "message": message])
+        }
+      }
+      do {
+        try session.start()
+        self.session = session
+        return "ok"
+      } catch {
+        session.onFrame = nil
+        self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice session could not start."])
+        return nil
+      }
+    }
+
+    Function("stop") {
+      self.session?.stop()
+      self.session = nil
+    }
+  }
+}
