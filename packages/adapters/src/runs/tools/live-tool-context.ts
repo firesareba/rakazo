@@ -65,6 +65,8 @@ const LIVE_UNSPOKEN_TOOLS = new Set([
   ...computerTools.map((tool) => tool.name),
   // Already on a call: a second one cannot start from inside it.
   "call_user",
+  // The question card waits for a screen; the caller is talking, so the session asks aloud.
+  "ask_user",
 ]);
 
 /** The lease owner of a live call's run row. Nothing else claims it, by design. */
