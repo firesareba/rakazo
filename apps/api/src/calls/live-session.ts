@@ -252,8 +252,6 @@ export async function runLiveTurn(
           finish();
           break;
         case "closing":
-        case "closed":
-          void frame;
           finish();
           break;
         default:
@@ -267,7 +265,7 @@ export async function runLiveTurn(
     const onAbort = () => finish();
     signal?.addEventListener("abort", onAbort, { once: true });
     function finish() {
-      if (settled) return;
+      if (settled || !attached) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
       attached.detached();
@@ -284,7 +282,7 @@ export async function runLiveTurn(
         session.sendText(input.text);
       }
     } catch (error) {
-      attached.detached();
+      attached?.detached();
       reject(error);
     }
   });
