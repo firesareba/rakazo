@@ -1,4 +1,5 @@
 import AVFAudio
+import Foundation
 
 /**
  * One live voice call pipe: microphone audio up at 16 kHz mono PCM16, provider audio back
@@ -56,10 +57,16 @@ final class LiveAudioSession: NSObject {
       try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
       try AVAudioSession.sharedInstance().setActive(true)
     }
-    let upFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true)!
-    let downFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true)!
-    sendConverter = AVAudioConverter(from: engine.inputNode.format, to: upFormat)
-    recvConverter = AVAudioConverter(from: downFormat, to: engine.mainMixerNode.format)
+    let upFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
+    )!
+    let downFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
+    )!
+    let inputFormat = engine.inputNode.outputFormat(forBus: 0)
+    let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+    sendConverter = AVAudioConverter(from: inputFormat, to: upFormat)
+    recvConverter = AVAudioConverter(from: downFormat, to: outputFormat)
     engine.attach(player)
 
     let configuration = URLSessionConfiguration.default
@@ -73,7 +80,7 @@ final class LiveAudioSession: NSObject {
     readLoop()
 
     playing = true
-    configureCapture()
+    configureCapture(withInputFormat: inputFormat)
     engine.prepare()
     try engine.start()
   }
@@ -98,14 +105,14 @@ final class LiveAudioSession: NSObject {
 
   // MARK: Capture up
 
-  private func configureCapture() {
-    engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: engine.inputNode.format) { [weak self] buffer, _ in
+  private func configureCapture(withInputFormat inputFormat: AVAudioFormat) {
+    engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
       guard let self, self.playing, let converted = self.toUpBytes(buffer) else { return }
       self.upCarry.append(converted)
       while self.upCarry.count >= Self.upChunkFrames * 2 {
         let chunk = self.upCarry.prefix(Self.upChunkFrames * 2)
         self.upCarry.removeFirst(Self.upChunkFrames * 2)
-        self.socket?.send(Data(chunk)) { _ in }
+        self.socket?.send(.data(Data(chunk))) { _ in }
       }
     }
   }
@@ -124,27 +131,28 @@ final class LiveAudioSession: NSObject {
 
   private func onAudioChunk(_ data: Data) {
     guard playing else { return }
-    let downFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true)!
+    let downFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
+    )!
     let frameCount = AVAudioFrameCount(data.count / 2)
     guard frameCount > 0, let recvConverter else { return }
     guard let source = AVAudioPCMBuffer(pcmFormat: downFormat, frameCapacity: frameCount) else { return }
     source.frameLength = frameCount
-    guard let bytes = source.int16ChannelData?[0] else { return }
-    memcpy(bytes, (data as NSData).bytes, data.count)
+    guard let bytesIn = source.int16ChannelData?[0] else { return }
+    memcpy(bytesIn, (data as NSData).bytes, data.count)
 
-    let outFormat = engine.mainMixerNode.format
-    guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: frameCount) else { return }
+    let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+    guard let out = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frameCount) else { return }
     guard convert(source, into: out, using: recvConverter), out.frameLength > 0 else { return }
 
-    // Schedule by sample time so chunks play gapless; a late chunk clamps to now.
-    let rate = outFormat.sampleRate
-    let sampleTime = nextSampleTime ?? {
-      let now = player.lastRenderTime.flatMap { player.playerTime(forNodeTime: $0).flatMap { player.sampleTime(forPlayerTime: $0) } } ?? 0
-      return Int64(now)
-    }()
+    // Schedule by sample time so chunks play gapless; a late chunk clamps to just past now.
+    let rate = outputFormat.sampleRate
+    let now = player.lastRenderTime
+      .flatMap { player.playerTime(forNodeTime: $0).flatMap { $0.sampleTime } }
+      ?? nextSampleTime
+      ?? 0
     let lead = Int64(0.02 * rate)
-    let live = player.sampleTime(forPlayerTime: player.playerTime(forNodeTime: player.lastRenderTime ?? AVAudioTime.now())!) ?? Int64(sampleTime)
-    let start = max(sampleTime, live + lead)
+    let start = max(nextSampleTime ?? now, now + lead)
     let when = AVAudioTime(sampleTime: start, atRate: rate)
     player.scheduleBuffer(out, at: when, completionHandler: nil)
     nextSampleTime = start + Int64(out.frameLength)
