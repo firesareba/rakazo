@@ -4,6 +4,7 @@ import type { Actor } from "@rakazo/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachLivePipe,
+  callerOwnsCall,
   closeLiveForCall,
   liveSessionFor,
   liveTranscriptSink,
@@ -230,6 +231,46 @@ describe("runLiveTurn", () => {
 
   it("returns undefined when the call has no live session", async () => {
     await expect(runLiveTurn("no-call", { text: "hi" })).resolves.toBeUndefined();
+  });
+});
+
+describe("callerOwnsCall", () => {
+  function ownerDeps(overrides: { message?: unknown; bot?: unknown } = {}): VoiceDeps {
+    return {
+      prisma: {
+        message: {
+          findFirst: vi.fn().mockResolvedValue(
+            overrides.message === undefined
+              ? { botId: "bot-1" }
+              : overrides.message,
+          ),
+        },
+        bot: { findFirst: vi.fn().mockResolvedValue(overrides.bot === undefined ? { id: "bot-1" } : overrides.bot) },
+      },
+    } as unknown as VoiceDeps;
+  }
+
+  it("admits the caller whose space owns the call's bot", async () => {
+    await expect(callerOwnsCall(ownerDeps(), actor, "call-11")).resolves.toBe(true);
+    expect(
+      (ownerDeps().prisma as unknown as { bot: { findFirst: ReturnType<typeof vi.fn> } }).bot
+        .findFirst,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("refuses a call whose bot is in another space", async () => {
+    await expect(callerOwnsCall(ownerDeps({ bot: null }), actor, "call-11")).resolves.toBe(false);
+  });
+
+  it("refuses an unknown call id", async () => {
+    await expect(callerOwnsCall(ownerDeps({ message: null }), actor, "no-call")).resolves.toBe(
+      false,
+    );
+  });
+
+  it("refuses a call request with no bot", async () => {
+    await expect(callerOwnsCall(ownerDeps({ message: { botId: null } }), actor, "call-11"))
+      .resolves.toBe(false);
   });
 });
 
