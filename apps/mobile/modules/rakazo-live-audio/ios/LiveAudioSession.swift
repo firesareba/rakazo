@@ -208,14 +208,8 @@ final class LiveAudioSession: NSObject {
   private func convert(
     _ source: AVAudioPCMBuffer, into destination: AVAudioPCMBuffer, using converter: AVAudioConverter
   ) -> Bool {
-    var provided = false
     do {
-      try converter.convert(to: destination) { _, outStatus in
-        let first = !provided
-        provided = true
-        outStatus.pointee = first ? .haveData : .endData
-        return first ? source : nil
-      }
+      try converter.convertToBuffer(destination, fromBuffer: source)
     } catch {
       return destination.frameLength > 0
     }
