@@ -18,7 +18,7 @@ public class RakazoLiveAudioModule: Module {
       let parsed = URL(string: url)
       guard let parsed else {
         self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice address is invalid."])
-        return nil
+        return "invalid"
       }
       let session = LiveAudioSession(url: parsed, headers: headers, ownsAudioSession: ownsAudioSession)
       session.onFrame = { [weak self, weak session] frame in
@@ -40,7 +40,7 @@ public class RakazoLiveAudioModule: Module {
       } catch {
         session.onFrame = nil
         self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice session could not start."])
-        return nil
+        return "error"
       }
     }
 
