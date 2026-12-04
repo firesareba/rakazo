@@ -140,5 +140,6 @@ no live session (answer first) or the overlay param is missing.
 2. **Mid-call session re-open** when the provider's session cap / `goAway` arrives
    (server-side, persona re-seed + transcript continuity)
 3. **Pipe re-attach on reconnect** (network flap: re-attach to the same call session)
-4. **Mid-session tool calls** (Gemini Live function calls → Rakazo's tool/approval executor)
+4. **Mid-session tool calls (REQUIRED, not optional)** — Gemini Live function calls → Rakazo's
+   tool/approval executor with id-based de-dupe, voice-native approvals, and thread persistence
 5. Android parity for all of the above

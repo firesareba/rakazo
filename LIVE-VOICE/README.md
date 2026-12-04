@@ -8,7 +8,8 @@ continue with zero context. Read this file first, then the numbered docs.
 
 **Continuous, full-duplex voice conversation with Rakazo bots through Google's Gemini Live
 API** — mic audio streams up, spoken audio streams back, barge-in works — on the phone as a
-native CallKit call you answer like WhatsApp, with the agent's tools runnable mid-conversation.
+native CallKit call you answer like WhatsApp, **with the agent's tools and approvals running
+mid-conversation** (non-negotiable: duplex without tools is not shippable).
 
 Explicitly *not* wanted by the owner: the stock STT→LLM→TTS turn pipeline as the end state
 (turn-based is only the interim fallback), and anything running in a mobile browser (Apple

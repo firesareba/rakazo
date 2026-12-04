@@ -1,9 +1,8 @@
 # Mobile Native Duplex (Plan C) — Implementation Plan
 
-**Status: not started. This is the next work.** The server is ready (see
-`ARCHITECTURE.md`). What is missing is the native audio transport on the phone, bound to the
-existing call lifecycle, so an answered call (or an agent-initiated CallKit call) carries
-continuous duplex.
+**Status: Phase 1 + Phase 2 DONE (iOS transport built and wired, green in Xcode and the
+call suite). Phase 5 (tools mid-conversation) is a NON-NEGOTIABLE REQUIREMENT per the
+owner: duplex without tools/approvals is not shippable.**
 
 ## Goal state
 
@@ -112,7 +111,48 @@ Xcode-27-era facts to build against (verified post-September 2026):
 3. The transcript sink persists user turns as `role: "user"` with the *answering* user as
    author — acceptable for single-user, document the behavior if multi-user later.
 
-## Phase 5 — tools mid-conversation (the point of duplex)
+## Phase 5 — tools mid-conversation (the point of duplex) — NON-NEGOTIABLE REQUIREMENT
+
+The owner's standing order: **full duplex without tools and approvals is not shippable.**
+"Not sideloading for dumb duplex." This phase is a hard gate in the plan, equal to the
+transport itself, and is a **backend-only** change (the pipes stay thin).
+
+### Design (build to this)
+
+1. **Declaration set**: when the call's live session opens, declare the answering agent's
+   real tools as Live function declarations — same `*.tool-definition.ts` contracts the agent
+   runs use (AGENTS.md tool-definition rule applies). Exclude tools that cannot complete
+   inside a live turn (computer/screen sessions, file uploads); approval-required tools stay
+   in, handled by step 5.
+2. **Provider-neutral contract**: `openLive` request gains `tools: LiveToolDeclaration[]`
+   (adapter-kit). The Gemini adapter puts them in the setup frame
+   (`tools: [{functionDeclarations: [...]}]`). Other providers map the same contract.
+3. **Dispatch**: the session pump emits `toolCall` frames with `{id, name, arguments}`.
+   A dispatcher in `live-session.ts` runs them through the **existing tool/approval executor**
+   with the call owner's actor + bot scope — no new auth surface — and writes the result
+   back into the session as a tool-response frame. Transcripts and tool records persist
+   through the existing thread message + toolHistory path (tool usage is visible later).
+4. **De-dupe (mandatory)**: key on the function-call id; Gemini Live can deliver the same
+   call via both `serverContent.modelTurn.parts[].functionCall` and the top-level `toolCall`
+   frame (documented double-dispatch). A second delivery of the same id is dropped — running
+   a tool twice is a correctness bug, not a cosmetic one.
+5. **Approvals inside a live session**: the existing interactive approval card cannot block
+   a voice turn, so approval is voice-native: the session speaks the approval prompt, holds
+   a short window, and any `interrupt` (barge-in) cancels; silence approves. Cancel path
+   must be tested deliberately.
+6. **Failure semantics**: a tool error returns a structured error into the session (the
+   model speaks a graceful failure), never drops the call.
+
+### Acceptance
+- A duplex call where the user asks for a tool-backed action (search, reminder, anything on
+  their agent) and observes: declaration made, call dispatched exactly once, approval spoken
+  when required, result spoken, history in the thread
+- Unit tests: declare/dispatch/dedupe/approval-cancel/spoken result
+- Wire test in the simulator against the real session; spoken approval on device
+- Security: tool execution scoped to the call owner (no cross-account reach), approval
+  window bounded, high-risk tools (purchases, deletions) keep their interactive veto even
+  if the voice path exists (security-review call, not mine to make alone)
+
 
 - Declare Rakazo tools as Live function calls on the session (from the same tool catalog the
   agent runs use), forward calls through the existing approval/tool executor, return results
