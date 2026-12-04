@@ -21,6 +21,7 @@ import type {
   EncryptedSecretStore,
   FaviconResolver,
   IntegrationProviderSettings,
+  LiveToolRuntime,
   McpConnector,
   McpEventClient,
   McpOAuthBroker,
@@ -153,6 +154,8 @@ export interface RouterDeps {
   messagingInstallations?: MessagingInstallations;
   /** Sends replies to the chat apps people message from; absent without one. */
   messagingDelivery?: MessagingDelivery;
+  /** The tool scope a live voice call runs its tools under; absent in the worker. */
+  runTools?: LiveToolRuntime;
   messaging?: {
     enabled: boolean;
     providers: string[];

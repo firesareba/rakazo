@@ -539,7 +539,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       url: env.sandboxOptions.hostComputerUrl,
       token: env.sandboxOptions.hostComputerToken,
     });
-  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
+  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions, liveTools } =
     createRunRuntime(runtimeEnv, connectors, {
       billingEnabled: modelCreditsEnabled,
       analytics,
@@ -668,6 +668,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       enabled: (spaceId) => meetings.enabled(spaceId),
     });
   const routerDeps: RouterDeps = {
+    runTools: liveTools,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
     // The server's own screen is independent of a routine's paired-computer approval.
     userDevices: userDevicesOverride ?? userDevices,

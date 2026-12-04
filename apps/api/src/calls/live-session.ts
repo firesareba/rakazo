@@ -1,6 +1,8 @@
-import type { LiveVoiceSession } from "@rakazo/adapter-kit";
+import type { LiveToolCall, LiveToolDeclaration, LiveVoiceSession } from "@rakazo/adapter-kit";
+import type { LiveToolRuntime, LiveToolScope } from "@rakazo/adapters";
 import { NoVoiceConfigured } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import { callRequestClientNonce } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
@@ -9,7 +11,6 @@ import {
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { VoiceDeps } from "./voice.js";
-import { callRequestClientNonce } from "@rakazo/core";
 import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
 
 /**
@@ -94,7 +95,28 @@ interface LiveCallSession {
   pipes: Set<(frame: LivePipeFrame) => void>;
   sink?: LiveTranscriptSink;
   controller: AbortController;
+  /** Who answered the call and where: every tool call the session makes runs in this scope. */
+  actor: { userId: string; spaceId: string };
+  botId: string;
+  threadId: string;
+  /** The tools this call's session was declared, when the deployment can run them. */
+  tools?: LiveCallTools;
 }
+
+/** The tool scope a live session dispatches into, opened on its first tool call. */
+interface LiveCallTools {
+  runtime: LiveToolRuntime;
+  /** What the session was declared, in the provider's own shape. */
+  declarations: LiveToolDeclaration[];
+  /** What the session was declared: a name outside this set is refused before it runs. */
+  declared: Set<string>;
+  scope?: Promise<LiveToolScope | undefined>;
+  /** Serializes the session's tool calls so one approval window never overlaps another. */
+  work?: Promise<void>;
+}
+
+/** How long a spoken approval is held before silence counts as approving it. */
+const APPROVAL_WINDOW_MS = 12_000;
 
 const sessions = new Map<string, LiveCallSession>();
 
@@ -107,13 +129,17 @@ export type LiveSessionStart =
  * session for the call is reused: a second answering surface must not open a second one.
  */
 export async function openLiveForCall(
-  deps: VoiceDeps & { prisma: PrismaClient },
+  deps: VoiceDeps & { prisma: PrismaClient; runTools?: LiveToolRuntime },
   actor: Actor,
   input: {
     callId: string;
     botId?: string;
     voiceId?: string;
     sink?: LiveTranscriptSink;
+    /** The call's thread, so the tools the session calls write into the right conversation. */
+    threadId?: string;
+    /** The tool runtime, when this deployment can run a call's tools. */
+    runTools?: LiveToolRuntime;
   },
 ): Promise<LiveSessionStart> {
   const existing = sessions.get(input.callId);
@@ -129,6 +155,20 @@ export async function openLiveForCall(
   if (!provider.describe().capabilities.live || !openLive) {
     return { ok: false, refusal: "This voice provider does not hold live voice sessions." };
   }
+  // The call's tools are declared once, at the session's open, and the same set is what the
+  // dispatcher may run: a name the session was never declared is refused before it reaches
+  // the gate. Without a thread or a tool runtime, the call speaks but runs no tools.
+  const tools =
+    input.runTools && input.botId && input.threadId
+      ? await declaredTools(deps, input.runTools, actor, input.botId, input.threadId)
+      : undefined;
+  if (tools) {
+    // A session that died mid-call left its scope row behind; a new call starts clean.
+    void bestEffort(
+      "ending a previous call's tool scope",
+      tools.runtime.cancel({ callId: input.callId, spaceId: actor.spaceId }),
+    );
+  }
   const controller = new AbortController();
   let session: LiveVoiceSession;
   try {
@@ -140,6 +180,7 @@ export async function openLiveForCall(
         systemInstruction: input.botId
           ? await botInstructions(deps, actor, input.botId)
           : undefined,
+        tools: tools?.declarations,
         signal: controller.signal,
       },
       voiceContext(actor, controller.signal),
@@ -160,10 +201,36 @@ export async function openLiveForCall(
     pipes: new Set(),
     sink: input.sink,
     controller,
+    actor: { userId: actor.userId, spaceId: actor.spaceId },
+    botId: input.botId ?? "",
+    threadId: input.threadId ?? "",
+    tools,
   };
   sessions.set(input.callId, entry);
   void pump(entry);
   return { ok: true, provider: entry.provider, voiceId: entry.voiceId };
+}
+
+/** The tool set a call's session is declared, from the bot's own tools in its space. */
+async function declaredTools(
+  deps: { prisma: PrismaClient },
+  runtime: LiveToolRuntime,
+  actor: Pick<Actor, "spaceId">,
+  botId: string,
+  threadId: string,
+): Promise<LiveCallTools | undefined> {
+  const thread = await deps.prisma.thread.findFirst({
+    where: { id: threadId, spaceId: actor.spaceId },
+    select: { id: true, botId: true },
+  });
+  if (!thread || thread.botId !== botId) return undefined;
+  const declarations = await runtime.declarations({ botId, spaceId: actor.spaceId });
+  if (!declarations.length) return undefined;
+  return {
+    runtime,
+    declarations,
+    declared: new Set(declarations.map((tool) => tool.name)),
+  };
 }
 
 /** The bot's instructions, which the session speaks with for the whole call. */
@@ -202,6 +269,18 @@ export function closeLiveForCall(callId: string): void {
   entry.closed = true;
   sessions.delete(callId);
   entry.controller.abort();
+  // The call's tools end with it: whatever ran is already recorded, and the scope holds
+  // nothing open a later call would inherit. The queued work runs first, because it is
+  // what opens the scope; the aborted signal ends anything it is still holding.
+  const tools = entry.tools;
+  if (tools) {
+    void bestEffort(
+      "ending the call's tool scope",
+      Promise.resolve(tools.work)
+        .then(() => tools.scope)
+        .then((scope) => scope?.finish()),
+    );
+  }
   void bestEffort(
     "closing the live voice session",
     Promise.resolve().then(() => entry.session.close()),
@@ -345,6 +424,9 @@ async function pump(entry: LiveCallSession): Promise<void> {
         case "interrupted":
           for (const pipe of [...entry.pipes]) pipe({ kind: "interrupted" });
           break;
+        case "toolCall":
+          dispatchLiveToolCall(entry, event.call);
+          break;
         case "closed":
           closeLiveForCall(entry.callId);
           break;
@@ -356,4 +438,125 @@ async function pump(entry: LiveCallSession): Promise<void> {
     getLogger().warn("the live voice session ended", { error, callId: entry.callId });
     closeLiveForCall(entry.callId);
   }
+}
+
+/**
+ * Runs one tool call the live session asked for and answers it back into the session, so the
+ * model speaks the result. Off the pump's loop: the call may take seconds, or hold a spoken
+ * approval, and the loop must keep fanning audio while it does.
+ */
+function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void {
+  const tools = entry.tools;
+  if (!tools || !entry.botId || !entry.threadId) {
+    // The session only ever calls what it was declared; a session with no declarations
+    // cannot reach this, and one whose scope vanished mid-call answers its own failure.
+    void answerToolCall(entry, call, {
+      error: "This call can no longer run that action.",
+    });
+    return;
+  }
+  if (!tools.declared.has(call.name)) {
+    // A name the session was never declared: refuse before it reaches the gate.
+    void answerToolCall(entry, call, {
+      error: `${call.name} is not available on a call.`,
+    });
+    return;
+  }
+  // One call at a time: the next waits for this one, so its spoken approval window never
+  // overlaps another's, and a caller never hears two asks at once.
+  tools.work = (tools.work ?? Promise.resolve()).then(async () => {
+    const scope = await toolScopeFor(entry);
+    if (!scope) {
+      await answerToolCall(entry, call, {
+        error: "This call can no longer run that action.",
+      });
+      return;
+    }
+    try {
+      const result = await scope.applyTool(call.name, call.arguments, `live:${call.id}`);
+      await answerToolCall(entry, call, result);
+    } catch (error) {
+      getLogger().warn("a live call's tool call failed", {
+        error,
+        callId: entry.callId,
+        tool: call.name,
+      });
+      // A structured error, so the model speaks a graceful failure instead of going quiet.
+      await answerToolCall(entry, call, { error: "That action could not be completed." });
+    }
+  });
+  void tools.work.catch((error: unknown) =>
+    getLogger().warn("a live call's tool call failed", { error, callId: entry.callId }),
+  );
+}
+
+/** The call's tool scope, opened on its first tool call and kept for the rest of the call. */
+function toolScopeFor(entry: LiveCallSession): Promise<LiveToolScope | undefined> {
+  const tools = entry.tools;
+  if (!tools?.declared.size || !entry.botId || !entry.threadId) return Promise.resolve(undefined);
+  tools.scope ??= tools.runtime
+    .scope({
+      actor: entry.actor,
+      call: { callId: entry.callId, threadId: entry.threadId, botId: entry.botId },
+      approval: (request) => speakApproval(entry, request.prompt),
+      signal: entry.controller.signal,
+    })
+    .catch((error: unknown) => {
+      getLogger().warn("the live call's tool scope could not open", {
+        error,
+        callId: entry.callId,
+      });
+      return undefined;
+    });
+  return tools.scope;
+}
+
+/** Hands the tool's result back to the session; the model speaks it. */
+async function answerToolCall(
+  entry: LiveCallSession,
+  call: LiveToolCall,
+  result: unknown,
+): Promise<void> {
+  try {
+    entry.session.respondToolResult(call, JSON.stringify(result ?? {}));
+  } catch (error) {
+    // The session went away while the tool ran: the call is over, nothing to answer.
+    getLogger().warn("a live call's tool result could not be sent", {
+      error,
+      callId: entry.callId,
+    });
+  }
+}
+
+/**
+ * Asks the caller out loud and holds a bounded window. Talking over the ask denies it; staying
+ * quiet approves it. The card a normal run would show cannot block speech, so this is the
+ * approval a live turn gets — and it is never used for the tools a spoken approval must not
+ * cover, which the session was never declared.
+ */
+async function speakApproval(
+  entry: LiveCallSession,
+  prompt: string,
+): Promise<"approved" | "denied"> {
+  // A session that cannot be spoken to has no answer to give: that is a failure to ask,
+  // not the caller's refusal, and it reaches the audit trail as one.
+  entry.session.sendText(`${prompt}. Stay quiet to approve, or say something to stop it.`);
+  return new Promise<"approved" | "denied">((resolve) => {
+    let settled = false;
+    const attached = attachLivePipe(entry.callId, (frame) => {
+      // The caller started talking over the ask: that is a no.
+      if (!settled && frame.kind === "interrupted") finish("denied");
+    });
+    const timer = setTimeout(() => finish("approved"), APPROVAL_WINDOW_MS);
+    const onAbort = () => finish("denied");
+    entry.controller.signal.addEventListener("abort", onAbort);
+    function finish(verdict: "approved" | "denied") {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      entry.controller.signal.removeEventListener("abort", onAbort);
+      attached?.detached();
+      resolve(verdict);
+    }
+  });
 }

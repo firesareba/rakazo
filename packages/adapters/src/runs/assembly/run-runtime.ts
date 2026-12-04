@@ -84,6 +84,7 @@ import { auditLogConfig, createAuditLogReconciler } from "../../webhooks/audit-f
 import { createRunExecutor } from "../executor/executor.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { deploymentLabsFromEnv } from "../labs-env.js";
+import { createLiveToolRuntime } from "../tools/live-tool-context.js";
 import { createBackgroundJobHandlers } from "../wakeups/background-job-handlers.js";
 import { createJobReconciler } from "../wakeups/job-reconciler.js";
 
@@ -382,6 +383,26 @@ export function createRunRuntime(
     messagingDelivery,
     web: executorDeps.web ?? createWebProvider(),
   });
+  // Live voice calls run the same tools a turn does, under their own scope: the API opens
+  // one per answered call. It holds no model turn, so nothing dispatches it as one, and
+  // its deps are the executor's own, secrets included.
+  const liveTools = createLiveToolRuntime({
+    ...executorDeps,
+    runtime,
+    maxUploadSizeBytes: env.maxUploadSizeBytes,
+    maxAttachmentsPerMessage: env.maxAttachmentsPerMessage,
+    connector: connectors.stack.connector,
+    connectors: connectors.stack.connector,
+    mcpEvents: connectors.mcpEvents,
+    userCloudAgents: connectors.userCloudAgents,
+    secrets: [
+      env.deploymentModelKey ?? "",
+      localModelsApiKey() ?? "",
+      env.composioApiKey ?? "",
+      env.cursorApiKey ?? "",
+      process.env.TYPESAFE_API_KEY ?? "",
+    ].filter(Boolean),
+  });
   const pageRevisions = createPageRevisions({
     prisma: deps.prisma,
     events: deps.events,
@@ -419,7 +440,15 @@ export function createRunRuntime(
     meetingCalendarSync,
     taskCallbackRootKey: taskCallbackRootKey(env.encryptionKey),
   });
-  return { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions };
+  return {
+    runtime,
+    executor,
+    jobHandlers,
+    messagingDelivery,
+    teamChat,
+    pageRevisions,
+    liveTools,
+  };
 }
 
 type JobReconcilerDeps = Parameters<typeof createJobReconciler>[0];

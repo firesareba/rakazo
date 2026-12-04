@@ -484,10 +484,13 @@ export function threadsRoutes(ctx: RouterContext) {
           throw new ORPCError("CONFLICT", { message: "This call is no longer ringing." });
         // The live voice session belongs to the call, so it opens once here and any pipe
         // attaches to it. A provider that cannot hold live sessions leaves the call on
-        // its existing transcribe-and-speak path, unchanged.
+        // its existing transcribe-and-speak path, unchanged. The bot's tools are declared
+        // to the session here, so it can act mid-conversation under the caller's scope.
         const started = await openLiveForCall(deps, context.actor, {
           callId: input.callId,
           botId: target.botId,
+          threadId: target.threadId,
+          runTools: deps.runTools,
           sink: liveTranscriptSink(
             deps,
             {

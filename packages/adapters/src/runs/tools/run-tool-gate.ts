@@ -640,6 +640,26 @@ export async function gateToolCall(
       !ctx.thread.groupId,
   };
 
+  // A live voice turn cannot show the card: its scope speaks the approval instead, and the
+  // caller answers by going quiet (approved) or talking over it (denied).
+  if (needsApproval && applied && ctx.liveApproval) {
+    const verdict = await ctx.liveApproval({
+      name,
+      args,
+      prompt: approvalActionName(name, args, card.batch, ctx.secrets),
+    });
+    if (verdict === "denied") {
+      await auditToolCall(ctx, name, "denied", { reason: "voice_denied" });
+      return {
+        result: refusal(
+          "approval_denied",
+          "The user did not approve this on the call. Do not try it another way; tell them it was not approved.",
+        ),
+      };
+    }
+    // The spoken approval is the approval: the effect was already recorded and is allowed.
+    return { call: { ...call, bypassApproval: true } };
+  }
   if (applied?.duplicate) {
     const gate = resolveDuplicateEffectGate(applied.effect, name);
     if (gate.action === "return") {

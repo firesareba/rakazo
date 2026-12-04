@@ -338,6 +338,18 @@ export type RunTrust = ReturnType<typeof createRunTrustLoaders> & {
   searchResultUrls: Set<string>;
 };
 
+/**
+ * How a live voice turn approves a gated tool call instead of the interactive card, which
+ * cannot block speech. Set only by a live session's tool scope; every other run leaves it
+ * unset and the gate shows its card as before.
+ */
+export type LiveToolApproval = (request: {
+  name: string;
+  args: Record<string, unknown>;
+  /** The action as the approval card would name it, spoken to the caller. */
+  prompt: string;
+}) => Promise<"approved" | "denied">;
+
 export interface RunProviders {
   web: WebProvider;
   mediaGeneration: MediaGenerationProvider | undefined;
@@ -388,6 +400,8 @@ export interface RunContext {
   emptyResponseText: string | undefined;
   /** Messages mode keeps working text on the steps; only message_user and the final answer reach chat. */
   replyMode: ReplyMode;
+  /** Speaks an approval into a live voice turn instead of showing the card. */
+  liveApproval?: LiveToolApproval;
   state: RunState;
   settleRunningHelpers: () => Promise<void>;
   stopHeartbeatAfterCompletion: () => void;

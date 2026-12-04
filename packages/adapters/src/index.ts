@@ -257,6 +257,18 @@ export * from "./runs/labs-env.js";
 export { notifyMemberMessage } from "./runs/lifecycle/run-notifications.js";
 export { loadRunOrigin } from "./runs/lifecycle/run-origin.js";
 export * from "./runs/lifecycle/work-activity.js";
+export type {
+  LiveToolRuntime,
+  LiveToolScope,
+  LiveToolScopeInput,
+} from "./runs/tools/live-tool-context.js";
+export {
+  createLiveToolRuntime,
+  LIVE_TOOL_LEASE_OWNER,
+  liveCallTools,
+  liveToolDeclarations,
+  liveToolRunClientNonce,
+} from "./runs/tools/live-tool-context.js";
 export * from "./runs/wakeups/background-job-handlers.js";
 export * from "./runs/wakeups/job-reconciler.js";
 export * from "./runs/wakeups/run-wakeup.js";
@@ -362,8 +374,8 @@ export * from "./tools/fleet-tools.js";
 export { isLazyCatalogControlRoute } from "./tools/lazy-tool-catalog.js";
 export * from "./tools/schedule-tools.js";
 export * from "./tools/skill-tools.js";
-export * from "./voice/voice-factory.js";
 export { parsePcmContentType, pcmToWav } from "./voice/pcm-wav.js";
+export * from "./voice/voice-factory.js";
 export { VoiceProviderRefusedError, VoiceProviderUnavailableError } from "./voice/voice-http.js";
 export * from "./voice/voice-model-connection.js";
 export * from "./voice/voice-providers.js";
