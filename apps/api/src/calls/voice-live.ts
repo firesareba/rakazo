@@ -1,11 +1,15 @@
 import type { WebSocketLike } from "@hono/node-server";
 import { upgradeWebSocket } from "@hono/node-server";
 import type { Actor } from "@rakazo/contracts";
+import type { PrismaClient } from "@rakazo/db";
 import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
-import { attachLivePipe } from "./live-session.js";
+import { callerOwnsCall, attachLivePipe } from "./live-session.js";
+
+/** What the live route needs: the ownership check reads calls and bots. */
+type LiveRouteDeps = { prisma: Pick<PrismaClient, "message" | "bot"> };
 
 const LIVE_SAMPLE_RATE = 16000;
 
@@ -23,7 +27,7 @@ export type LiveVoiceClientFrame =
  */
 export function mountVoiceLiveRoutes(
   app: Hono,
-  _deps: unknown,
+  deps: LiveRouteDeps,
   authenticate: (c: Context) => Promise<Actor | null>,
   env: Parameters<typeof isTrustedOrigin>[1],
 ) {
@@ -38,7 +42,7 @@ export function mountVoiceLiveRoutes(
 
   app.get(
     "/api/voice/live",
-    upgradeWebSocket((c) => liveEvents(c)),
+    upgradeWebSocket((c) => liveEvents(c, deps, authenticate, env)),
   );
 }
 
@@ -48,9 +52,24 @@ function refusalEvents(reason: string, code: number): WSEvents<WebSocketLike> {
   };
 }
 
-function liveEvents(c: Context): WSEvents<WebSocketLike> {
+async function liveEvents(
+  c: Context,
+  deps: LiveRouteDeps,
+  authenticate: (c: Context) => Promise<Actor | null>,
+  env: Parameters<typeof isTrustedOrigin>[1],
+): Promise<WSEvents<WebSocketLike>> {
+  if (crossSiteCookieRequest(c.req.raw, env)) {
+    return refusalEvents("Request origin is not allowed.", 4003);
+  }
+  const actor = await authenticate(c);
+  if (!actor) return refusalEvents("Unauthorized", 4001);
   const callId = new URL(c.req.raw.url).searchParams.get("callId")?.trim().slice(0, 200);
   if (!callId) return refusalEvents("A live call needs its call id.", 4000);
+  // The call id is caller-supplied, so it must be proven to be theirs: the session registry
+  // is keyed by call id alone, and guessing one must not admit a foreign pipe.
+  if (!(await callerOwnsCall(deps, actor, callId))) {
+    return refusalEvents("This call is not yours.", 4001);
+  }
   return {
     onOpen(_event, ws) {
       const attached = attachLivePipe(callId, (frame) => {

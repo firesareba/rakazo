@@ -9,6 +9,7 @@ import {
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { VoiceDeps } from "./voice.js";
+import { callRequestClientNonce } from "@rakazo/core";
 import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
 
 /**
@@ -205,6 +206,28 @@ export function closeLiveForCall(callId: string): void {
     "closing the live voice session",
     Promise.resolve().then(() => entry.session.close()),
   );
+}
+
+/**
+ * A call belongs to whoever its bot belongs to. The pipe route checks this before attaching:
+ * a call id alone must never admit a foreign pipe, even though the session registry is keyed
+ * by it.
+ */
+export async function callerOwnsCall(
+  deps: VoiceDeps & { prisma: PrismaClient },
+  actor: Pick<Actor, "spaceId">,
+  callId: string,
+): Promise<boolean> {
+  const request = await deps.prisma.message.findFirst({
+    where: { clientNonce: callRequestClientNonce(callId) },
+    select: { botId: true },
+  });
+  if (!request?.botId) return false;
+  const bot = await deps.prisma.bot.findFirst({
+    where: { id: request.botId, spaceId: actor.spaceId },
+    select: { id: true },
+  });
+  return Boolean(bot);
 }
 
 /** The call's session, for callers that only need to check it exists. */
