@@ -1,15 +1,13 @@
 import type { WebSocketLike } from "@hono/node-server";
 import { upgradeWebSocket } from "@hono/node-server";
 import type { Actor } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+
 import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
-import { callerOwnsCall, attachLivePipe } from "./live-session.js";
-
-/** What the live route needs: the ownership check reads calls and bots. */
-type LiveRouteDeps = { prisma: Pick<PrismaClient, "message" | "bot"> };
+import type { VoiceDeps } from "./voice.js";
+import { attachLivePipe, callerOwnsCall } from "./live-session.js";
 
 const LIVE_SAMPLE_RATE = 16000;
 
@@ -27,7 +25,7 @@ export type LiveVoiceClientFrame =
  */
 export function mountVoiceLiveRoutes(
   app: Hono,
-  deps: LiveRouteDeps,
+  deps: VoiceDeps,
   authenticate: (c: Context) => Promise<Actor | null>,
   env: Parameters<typeof isTrustedOrigin>[1],
 ) {
@@ -54,7 +52,7 @@ function refusalEvents(reason: string, code: number): WSEvents<WebSocketLike> {
 
 async function liveEvents(
   c: Context,
-  deps: LiveRouteDeps,
+  deps: VoiceDeps,
   authenticate: (c: Context) => Promise<Actor | null>,
   env: Parameters<typeof isTrustedOrigin>[1],
 ): Promise<WSEvents<WebSocketLike>> {

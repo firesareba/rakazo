@@ -214,7 +214,7 @@ export function closeLiveForCall(callId: string): void {
  * by it.
  */
 export async function callerOwnsCall(
-  deps: VoiceDeps & { prisma: PrismaClient },
+  deps: VoiceDeps,
   actor: Pick<Actor, "spaceId">,
   callId: string,
 ): Promise<boolean> {
