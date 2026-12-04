@@ -209,7 +209,7 @@ final class LiveAudioSession: NSObject {
     _ source: AVAudioPCMBuffer, into destination: AVAudioPCMBuffer, using converter: AVAudioConverter
   ) -> Bool {
     do {
-      try converter.convertToBuffer(destination, fromBuffer: source)
+      try converter.convert(to: destination, from: source)
     } catch {
       return destination.frameLength > 0
     }
