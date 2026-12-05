@@ -978,8 +978,6 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
           sendError={sendError}
           onStopTeaching={stopTeaching}
           onStopRun={() => void stopRun()}
-          onTakeControl={() => void openComputer(computerBot.id, true)}
-          onStart={() => void openComputer(computerBot.id)}
           onRefreshTeaching={refreshActiveTeaching}
           onClose={() => setComputerOpen(false)}
         />

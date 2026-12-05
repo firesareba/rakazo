@@ -34,6 +34,9 @@ import { available as dictationAvailable } from "../voice/dictation";
 import { speakQueue, speakText } from "../voice/voice";
 import { speakerColorFor } from "./thread-message-text";
 
+/** How long a dial waits for the provider's live session to open. */
+const CALL_DIAL_TIMEOUT_MS = 45_000;
+
 function speakableMessageText(message: MobileMessage): string {
   return speechFromBlocks(message.blocks);
 }
@@ -268,7 +271,13 @@ export function useThreadVoiceCall({
       if (!stillHere()) return;
       // The server owns the call: it opens the live session and declares the bot's tools to it,
       // so the pipe this call starts joins a session that already exists.
-      const opened = await rpc("threads/startCall", { botId: targetBotId }, { requestContext });
+      // The server opens the provider's live session for this call, which can take longer
+      // than an ordinary request, so this one waits for it.
+      const opened = await rpc(
+        "threads/startCall",
+        { botId: targetBotId },
+        { requestContext, timeoutMs: CALL_DIAL_TIMEOUT_MS },
+      );
       if (!stillHere()) return;
       const startedCallId = startCall({
         botId: targetBotId,

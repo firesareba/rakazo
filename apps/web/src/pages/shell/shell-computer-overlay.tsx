@@ -17,12 +17,10 @@ export function ShellComputerOverlay({
   sendError,
   onStopTeaching,
   onStopRun,
-  onTakeControl,
-  onStart,
   onRefreshTeaching,
   onClose,
 }: {
-  bot: NonNullable<ReturnType<typeof useComputerControls>["computerBot"]>;
+  bot: NonNullable<ReturnType<typeof useComputerControls>["computerBot"]> & { id: string };
   controls: ReturnType<typeof useComputerControls>;
   viewport: ComponentProps<typeof ComputerOverlay>["computerViewport"];
   recordingSkill: ComponentProps<typeof ComputerOverlay>["recordingSkill"];
@@ -32,8 +30,6 @@ export function ShellComputerOverlay({
   sendError: string | null;
   onStopTeaching: () => void | Promise<void>;
   onStopRun: () => void;
-  onTakeControl: () => void;
-  onStart: () => void;
   onRefreshTeaching: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -51,8 +47,9 @@ export function ShellComputerOverlay({
       onStopTeaching={onStopTeaching}
       onStopRun={onStopRun}
       onRelease={(reason = "done") => controls.onReleaseComputer(bot.id, undefined, reason)}
-      onTakeControl={onTakeControl}
-      onStart={onStart}
+      // Taking control and starting are the shell's own open of this bot's computer.
+      onTakeControl={() => controls.onOpenComputer(bot.id, true)}
+      onStart={() => controls.onOpenComputer(bot.id)}
       onRefreshTeaching={onRefreshTeaching}
       onClose={onClose}
     />

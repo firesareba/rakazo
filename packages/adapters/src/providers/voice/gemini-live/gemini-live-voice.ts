@@ -14,6 +14,7 @@ import type {
   VoiceSynthesizeRequest,
   VoiceVerifyResult,
 } from "@rakazo/adapter-kit";
+import { getLogger } from "@rakazo/logging";
 import WebSocket from "ws";
 import { parsePcmContentType, pcmToWav } from "../../../voice/pcm-wav.js";
 import type { VoiceProviderDefinition } from "../../../voice/voice-provider-descriptor.js";
@@ -64,6 +65,8 @@ export class GeminiLiveSession implements LiveVoiceSession {
   private readonly cancelledCalls = new Set<string>();
   /** Resolves once the provider confirms the setup frame. */
   private setupResolve: (() => void) | undefined;
+  /** True once the provider confirmed this session's setup. */
+  private confirmed = false;
 
   constructor(
     private readonly request: LiveVoiceRequest,
@@ -81,9 +84,21 @@ export class GeminiLiveSession implements LiveVoiceSession {
       `${LIVE_WS_URL}?key=${encodeURIComponent(this.request.apiKey)}`,
     );
     this.socket = socket;
+    const log = getLogger();
     socket.on("message", (data: WebSocket.RawData) => this.handleMessage(data));
-    socket.on("error", () => this.finish({ reason: "The voice connection failed." }));
-    socket.on("close", () => this.finish({}));
+    socket.on("error", (error: Error) => {
+      log.warn("gemini live socket error", { error, model: this.request.model });
+      this.finish({ reason: "The voice connection failed." });
+    });
+    socket.on("close", (code, reason?: WebSocket.RawData) => {
+      log.warn("gemini live socket closed", {
+        code,
+        reason: reason?.toString(),
+        model: this.request.model,
+        confirmed: this.confirmed,
+      });
+      this.finish({});
+    });
     this.request.signal?.addEventListener("abort", () => this.close(), { once: true });
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
@@ -92,7 +107,14 @@ export class GeminiLiveSession implements LiveVoiceSession {
       );
       let setupDone: (() => void) | undefined;
       const setupTimer = setTimeout(() => {
-        setupDone?.();
+        // The provider never confirmed the setup, so this session cannot carry a call.
+        log.warn("gemini live setup never confirmed", {
+          model: this.request.model,
+          voiceId: this.request.voiceId,
+          timeoutMs: OPEN_TIMEOUT_MS,
+        });
+        this.close();
+        reject(new Error("The voice provider did not confirm the session in time."));
       }, OPEN_TIMEOUT_MS);
       socket.on("open", () => {
         clearTimeout(timer);
@@ -285,6 +307,7 @@ export class GeminiLiveSession implements LiveVoiceSession {
     if (frame.goAway) this.emit({ kind: "closing" });
     // The provider confirms the setup before anything else may be sent.
     if (frame.setupComplete) {
+      this.confirmed = true;
       this.setupResolve?.();
       this.setupResolve = undefined;
     }
