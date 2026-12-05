@@ -35,16 +35,32 @@ call, opens on call answer, closes on hang-up, persists transcripts to the threa
 both streaming pipes (web/desktop) and turn-based clients (the mobile app's existing call
 flow — its transcribe/speak routes run through the same session).
 
-**Mobile native duplex (plan C): NOT STARTED — this is the next work.** See
-`MOBILE-PLAN.md`.
+**Mobile native duplex (iOS, plan C): BUILT AND GREEN.** Apple's CallKit path, the native
+pipe module and the call-screen wiring are in, Xcode builds green, and the mobile call suite
+is green.
 
-Current test state: 126 tests green in `apps/api/src/calls/`, 52 in the voice suites,
-conformance + factory suites green. Typecheck clean except 2 pre-existing errors in
-`packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` that also fail on
-upstream `main` (do not "fix" them; they are not ours).
+**Phase 5 — tools mid-conversation: BUILT, unit-tested, awaiting the device pass.** Each
+answered call declares the bot's real tools to the session at open, the session's tool calls
+run through the same approval gate, effects, audit and refusal paths a run turn uses, and the
+call's run row waits on nobody with a keyed backup job that ends it. A spoken approval replaces
+the interactive card inside a live turn: the session speaks the ask, the hold starts once it is
+audible, talking over it denies and silence approves. Money, stored credentials and deletion
+are never declared to a session, so a spoken approval cannot cover them.
+
+What is NOT yet done: the real duplex call on a device/deploy with a tool-backed action
+(declaration, single dispatch, approval, spoken result, thread history), the multi-agent
+review with web sources from the past four months, and the 5-layer audit + owner approval +
+single upstream PR. Android parity is out of scope for now.
+
+Current test state: 143 tests green in `apps/api/src/calls/`, 578 in the adapters tools and
+voice suites, conformance + factory suites green. Typecheck clean except 2 pre-existing errors
+in `packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` that also fail on
+upstream `main` (do not "fix" them; they are not ours). Two failures in
+`packages/adapters/src/runs/assembly/run-runtime.test.ts` predate this branch and are not ours.
 
 Deployed image: `ghcr.io/elie222/rakazo/app:gemini-live-mobile1` on the owner's VPS (see
-`OPERATIONS.md` for the exact build/deploy loop).
+`OPERATIONS.md` for the exact build/deploy loop). Phase 5 is built as
+`gemini-live-mobile2`/`gemini-live-mobile3` locally and not yet deployed.
 
 ## Document map
 

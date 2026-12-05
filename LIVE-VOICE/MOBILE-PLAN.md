@@ -1,8 +1,9 @@
 # Mobile Native Duplex (Plan C) — Implementation Plan
 
 **Status: Phase 1 + Phase 2 DONE (iOS transport built and wired, green in Xcode and the
-call suite). Phase 5 (tools mid-conversation) is a NON-NEGOTIABLE REQUIREMENT per the
-owner: duplex without tools/approvals is not shippable.**
+call suite). Phase 5 (tools mid-conversation) is BUILT and unit-tested, awaiting the
+device pass. Duplex without tools/approvals is not shippable — that gate now stands on a
+real duplex call executing a tool.**
 
 ## Goal state
 
