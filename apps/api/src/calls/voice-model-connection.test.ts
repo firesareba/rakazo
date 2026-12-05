@@ -6,12 +6,8 @@ import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceDeps } from "./voice.js";
-import {
-  mountVoiceHttpRoutes,
-  persistVoiceCredential,
-  synthesizeVoice,
-  withVoiceConnection,
-} from "./voice.js";
+import { persistVoiceCredential, synthesizeVoice, withVoiceConnection } from "./voice.js";
+import { mountVoiceHttpRoutes } from "./voice-http.js";
 import { accountVoiceCatalog, voiceCredentialLink } from "./voice-model-connection.js";
 
 const actor = { userId: "user-1", spaceId: "space-1" } as Actor;

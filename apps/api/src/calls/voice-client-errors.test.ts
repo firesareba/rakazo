@@ -12,12 +12,8 @@ import {
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceDeps } from "./voice.js";
-import {
-  mountVoiceHttpRoutes,
-  persistVoiceCredential,
-  voiceCredentialPlaintext,
-  withVoiceConnection,
-} from "./voice.js";
+import { persistVoiceCredential, voiceCredentialPlaintext, withVoiceConnection } from "./voice.js";
+import { mountVoiceHttpRoutes } from "./voice-http.js";
 
 const actor = { userId: "user-1", spaceId: "space-1" } as Actor;
 const voiceOriginEnv = {

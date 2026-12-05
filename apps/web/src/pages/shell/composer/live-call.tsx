@@ -63,8 +63,7 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
       call.close();
       player.close();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId]);
+  }, []);
 
   const hangUp = () => {
     micRef.current?.close();
@@ -117,7 +116,7 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
           size="icon"
           aria-label={t`End call`}
           onClick={hangUp}
-          className="size-12 rounded-full"
+          className="rounded-full"
         >
           <PhoneOff size={18} strokeWidth={1.8} />
         </Button>

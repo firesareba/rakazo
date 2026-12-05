@@ -25,7 +25,6 @@ import type {
   UserDeviceGateway,
 } from "@rakazo/adapters";
 import {
-  BillingEmulator,
   CodexCatalogCache,
   closeServerFoundation,
   configuredMessaging,
@@ -61,9 +60,7 @@ import {
   resolveDeploymentModel,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
-  StripeBillingProvider,
   startServerFoundation,
-  stripeBillingConfigFromEnv,
   UserDeviceHub,
   UserDevices,
   userDeviceForwardSecret,
@@ -116,7 +113,7 @@ import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess, prepareMcpAuthorization } from "./bot-access/public-api-routes.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
-import { mountVoiceHttpRoutes } from "./calls/voice.js";
+import { mountVoiceHttpRoutes } from "./calls/voice-http.js";
 import { mountVoiceLiveRoutes } from "./calls/voice-live.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
 import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
@@ -124,7 +121,8 @@ import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
 import { mountSharedPages } from "./content/shared-pages.js";
-import { apiEmail, emailErrorLogger } from "./email/email.js";
+import { startDeploymentServices } from "./deployment-services.js";
+import { emailErrorLogger } from "./email/email.js";
 import { mountEmailInboundRoute } from "./email/email-inbound.js";
 import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
 import { marketingEmailRoutes, sendWelcomeEmail } from "./email/marketing-email.js";
@@ -352,24 +350,20 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         // This process registers the inbound sink, so it must hold Telegram's getUpdates connection.
         pollInboundMessages: true,
       });
-  const { email, localEmailEmulator, lifecycleEmailKinds, botEmail } = apiEmail(env, {
+  // Email and billing providers come from the deployment's own configuration.
+  const {
+    email,
+    localEmailEmulator,
+    lifecycleEmailKinds,
+    botEmail,
+    onEmailError,
+    billingProvider,
+    mediaGeneration,
+  } = startDeploymentServices(env, {
     override: emailOverride,
+    billingOverride,
     singleProcess: Boolean(inMemoryJobs),
   });
-  const onEmailError = emailErrorLogger("transactional email delivery failed");
-  const stripeBilling = stripeBillingConfigFromEnv(env);
-  const localBillingEmulator =
-    !billingOverride && !stripeBilling && env.billingEmulator
-      ? new BillingEmulator({ modelCredits: true })
-      : undefined;
-  if (localBillingEmulator && !isLocalhostOrLoopbackIp(env.apiHost)) {
-    throw new Error("BILLING_EMULATOR requires API_HOST to be a loopback host");
-  }
-  const billingProvider: BillingProvider | undefined =
-    billingOverride ??
-    (stripeBilling ? new StripeBillingProvider(stripeBilling) : localBillingEmulator);
-  // One instance: chat runs submit videos and, in single-process mode, background polls finish them.
-  const mediaGeneration = createMediaGenerationProvider();
   const billing = billingProvider
     ? createBillingService({
         prisma,

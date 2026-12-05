@@ -16,7 +16,7 @@ import {
 } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { Box, Plus } from "lucide-react";
-import type { ClipboardEvent, ComponentProps, ReactNode, RefObject } from "react";
+import type { ClipboardEvent, ReactNode, RefObject } from "react";
 import {
   memo,
   useEffect,
@@ -26,7 +26,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { useCallSession } from "../../../lib/calls/call-session";
 import { attachmentPickerAccept } from "../../../lib/composer/attachment-picker-accept";
 import {
@@ -70,11 +69,16 @@ import { useComposerFileDrop } from "./use-composer-file-drop";
 import { useComposerLayout } from "./use-composer-layout";
 import { useComposerTriggers } from "./use-composer-triggers";
 
+export { Composer } from "./composer-dock";
+
+const noDockState = { node: null, page: null };
+const noDock = { subscribe: () => () => {}, get: () => noDockState };
+
 export const LARGE_PASTE_THRESHOLD = 4_000;
 
 const ATTACHMENT_ACCEPT = attachmentPickerAccept(navigator.userAgent);
 const COMPOSER_TEXT = "rk-scroll whitespace-pre-wrap break-words px-0.5 py-0.5 text-body-lg";
-const ComposerBody = memo(function Composer({
+export const ComposerBody = memo(function Composer({
   artifactTarget,
   activeName,
   running,
@@ -970,35 +974,3 @@ const ComposerBody = memo(function Composer({
     </fieldset>
   );
 });
-
-const noDockState = { node: null, page: null };
-const noDock = { subscribe: () => () => {}, get: () => noDockState };
-
-/**
- * The chat's composer, floated over the open page while one is open. It stays one mount: its
- * element moves between the chat and the page, so a draft's chips, focus and dictation carry over.
- */
-export function Composer(props: Omit<ComponentProps<typeof ComposerBody>, "docked">) {
-  const dock = usePageSession()?.dock ?? noDock;
-  const { node: dockNode } = useSyncExternalStore(dock.subscribe, dock.get);
-  const [host] = useState(() => {
-    const element = document.createElement("div");
-    element.style.display = "contents";
-    return element;
-  });
-  const slot = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const target = dockNode ?? slot.current;
-    if (!target || host.parentNode === target) return;
-    const focused = host.contains(document.activeElement) ? document.activeElement : null;
-    target.append(host);
-    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
-  }, [dockNode, host]);
-  useEffect(() => () => host.remove(), [host]);
-  return (
-    <>
-      <div ref={slot} className="contents" />
-      {createPortal(<ComposerBody {...props} docked={dockNode !== null} />, host)}
-    </>
-  );
-}

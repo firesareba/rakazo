@@ -96,12 +96,11 @@ describe("useThreadVoiceCall hand-over", () => {
     act(() => root.render(createElement(Thread, { key: botId })));
   }
 
-  async function flush() {
+  async function settle() {
     await act(async () => {
       // A call now waits on the server's session before it starts, which is several
       // promises deep, so the flush runs past the microtasks that queued it.
       for (let i = 0; i < 40; i++) await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
 
@@ -132,7 +131,7 @@ describe("useThreadVoiceCall hand-over", () => {
     const session = currentSessionGeneration();
     openBotChat?.(max, true);
     render("max");
-    await flush();
+    await settle();
 
     expect(startCall).toHaveBeenCalledOnce();
     expect(startCall).toHaveBeenCalledWith(expect.objectContaining({ botId: "max", session }));
@@ -141,7 +140,7 @@ describe("useThreadVoiceCall hand-over", () => {
   it("starts a shortcut call with a fresh greeting", async () => {
     vi.mocked(takeShortcutVoiceChat).mockReturnValueOnce(true);
     render("riley");
-    await flush();
+    await settle();
     expect(startCall).toHaveBeenCalledOnce();
     expect(startCall).toHaveBeenCalledWith(
       expect.objectContaining({ botId: "riley", greeting: "Hello, Riley here." }),
@@ -233,10 +232,10 @@ describe("useThreadVoiceCall hand-over", () => {
     vi.mocked(loadCallGreetingEnabled).mockResolvedValue(false);
     vi.mocked(takeShortcutVoiceChat).mockReturnValueOnce(true);
     render("riley");
-    await flush();
+    await settle();
     openBotChat?.(max, true);
     render("max");
-    await flush();
+    await settle();
 
     expect(vi.mocked(startCall).mock.calls.map(([call]) => [call.botId, call.greeting])).toEqual([
       ["riley", undefined],
@@ -248,7 +247,7 @@ describe("useThreadVoiceCall hand-over", () => {
     vi.mocked(loadCallGreetingEnabled).mockRejectedValue(new Error("device locked"));
     vi.mocked(takeShortcutVoiceChat).mockReturnValueOnce(true);
     render("riley");
-    await flush();
+    await settle();
     expect(startCall).toHaveBeenCalledWith(
       expect.objectContaining({ botId: "riley", greeting: "Hello, Riley here." }),
     );
@@ -259,7 +258,7 @@ describe("useThreadVoiceCall hand-over", () => {
     openBotChat?.(max, true);
     await clearSessionToken();
     render("max");
-    await flush();
+    await settle();
 
     expect(startCall).not.toHaveBeenCalled();
   });

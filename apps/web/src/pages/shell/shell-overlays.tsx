@@ -9,8 +9,8 @@ import type { SpaceQueries } from "../../lib/query/query";
 import { queryClient } from "../../lib/query/query";
 import type { createSpaceRpc, RpcClient } from "../../lib/query/rpc";
 import { FALLBACK_BOT_COLOR } from "./chat/chat-shared";
-import type { ShellOverlay } from "./shell-overlay-url";
 import { LiveCallOverlay } from "./composer/live-call";
+import type { ShellOverlay } from "./shell-overlay-url";
 
 const SettingsOverlay = lazyOverlay(() =>
   import("../settings/SettingsOverlay").then((module) => module.SettingsOverlay),
@@ -158,7 +158,7 @@ export function SettingsOverlays({
   return (
     <>
       {overlay?.kind === "live-call" ? (
-        <LiveCallOverlay callId={overlay.botId} onClose={() => setOverlay(null)} />
+        <LiveCallOverlay callId={overlay.callId} onClose={() => setOverlay(null)} />
       ) : null}
       {overlay?.kind === "settings" && showSettings ? (
         <SettingsOverlay

@@ -21,12 +21,13 @@ import { bestEffort } from "@rakazo/logging/best-effort";
 import { isCancelledError } from "@tanstack/react-query";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Platform, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DisclosureRow } from "../../components/models/model-connection-fields";
 import { VoiceModelConnectionActions } from "../../components/models/voice-model-connection-actions";
 import { NativeActionButton } from "../../components/native/native-action-button";
-import { NativeSwitch } from "../../components/native/native-switch";
+import type { VoiceCallPref } from "../../components/settings/voice-call-group";
+import { VoiceCallGroup } from "../../components/settings/voice-call-group";
 import { LoadFailure } from "../../components/ui/load-failure";
 import { MenuPicker } from "../../components/ui/menu-picker";
 import { errorText } from "../../lib/api/user-error";
@@ -358,6 +359,16 @@ export default function VoiceSettings() {
         setInAppRing(previous);
         setError(t`Could not save that setting`);
       });
+  }
+
+  /** Each row in the call group reports the value the caller chose. */
+  function changeCallPref(pref: VoiceCallPref, value: boolean) {
+    if (pref === "callSounds") void toggleCallSounds(value);
+    else if (pref === "waitSound") void toggleWaitSound(value);
+    else if (pref === "callGreeting") void toggleCallGreeting(value);
+    else if (pref === "autoLanguage")
+      void saveCallPref(value, setAutoLanguage, saveCallAutoLanguage);
+    else updateInAppRing(value);
   }
 
   async function chooseProvider(nextProvider: string) {
@@ -939,69 +950,27 @@ export default function VoiceSettings() {
           />
         ) : null}
         {deviceSettings ? (
-          <View style={styles.group}>
-            <View style={styles.groupRow}>
-              <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t`Call sounds`}</Text>
-              </View>
-              <NativeSwitch
-                accessibilityLabel={t`Call sounds`}
-                value={callSounds === true}
-                disabled={callSounds === null}
-                onValueChange={(next) => void toggleCallSounds(next)}
-              />
-            </View>
-            <View style={[styles.groupRow, styles.groupDivider]}>
-              <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t`Waiting sound`}</Text>
-              </View>
-              <NativeSwitch
-                accessibilityLabel={t`Waiting sound`}
-                value={waitSound === true}
-                disabled={waitSound === null}
-                onValueChange={(next) => void toggleWaitSound(next)}
-              />
-            </View>
-            <View style={[styles.groupRow, styles.groupDivider]}>
-              <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t`Call greeting`}</Text>
-              </View>
-              <NativeSwitch
-                accessibilityLabel={t`Call greeting`}
-                value={callGreeting === true}
-                disabled={callGreeting === null}
-                onValueChange={(next) => void toggleCallGreeting(next)}
-              />
-            </View>
-            <View style={[styles.groupRow, styles.groupDivider]}>
-              <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t`Detect call language automatically`}</Text>
-              </View>
-              <NativeSwitch
-                accessibilityLabel={t`Detect call language automatically`}
-                value={autoLanguage === true}
-                disabled={autoLanguage === null}
-                onValueChange={(next) =>
-                  void saveCallPref(next, setAutoLanguage, saveCallAutoLanguage)
-                }
-              />
-            </View>
-            {Platform.OS === "ios" ? (
-              <View style={[styles.groupRow, styles.groupDivider]}>
-                <View style={styles.rowCopy}>
-                  <Text style={styles.cardTitle}>{t`Ring without CallKit`}</Text>
-                  <Text style={styles.rowDetail}>
-                    {t`Rings in the app while it is open. A paid developer account is needed for CallKit ringing when it is closed.`}
-                  </Text>
-                </View>
-                <NativeSwitch
-                  accessibilityLabel={t`Ring without CallKit`}
-                  value={inAppRing}
-                  onValueChange={updateInAppRing}
-                />
-              </View>
-            ) : null}
-          </View>
+          <VoiceCallGroup
+            styles={styles}
+            rows={[
+              { pref: "callSounds", label: t`Call sounds`, value: callSounds },
+              { pref: "waitSound", label: t`Waiting sound`, value: waitSound },
+              { pref: "callGreeting", label: t`Call greeting`, value: callGreeting },
+              {
+                pref: "autoLanguage",
+                label: t`Detect call language automatically`,
+                value: autoLanguage,
+              },
+              {
+                pref: "inAppRing",
+                label: t`Ring without CallKit`,
+                value: inAppRing,
+                detail: t`Rings in the app while it is open. A paid developer account is needed for CallKit ringing when it is closed.`,
+                iosOnly: true,
+              },
+            ]}
+            onChange={changeCallPref}
+          />
         ) : null}
       </ScrollView>
     </SafeAreaView>

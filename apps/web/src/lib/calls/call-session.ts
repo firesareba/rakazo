@@ -47,6 +47,8 @@ type CallPhase = "ringing" | "listening" | "thinking" | "speaking";
 
 export interface CallState {
   botId: string;
+  /** The call's own id: the live session and its pipe both belong to it. */
+  callId: string;
   botName: string;
   botColor: string;
   botAvatarSet?: BotAvatarSet;
@@ -191,6 +193,7 @@ export function startCall(call: {
   finishedRunIds.clear();
   state = {
     botId: call.botId,
+    callId,
     botName: call.botName,
     botColor: call.botColor ?? "",
     botAvatarSet: call.botAvatarSet,

@@ -1,3 +1,4 @@
+import { bestEffort } from "@rakazo/logging/best-effort";
 import * as SecureStore from "expo-secure-store";
 
 /**
@@ -49,6 +50,7 @@ export function setCallMode(inApp: boolean): Promise<void> {
   inAppRinging = inApp;
   notify();
   const writing = writeTask.then(() => SecureStore.setItemAsync(STORAGE_KEY, String(inApp)));
-  writeTask = writing.catch(() => undefined);
+  // A failed write is logged and forgotten: the next launch reads what the device kept.
+  writeTask = bestEffort("write the call mode preference", writing);
   return writing;
 }

@@ -46,12 +46,12 @@ import { ChatComposerArea } from "./shell/composer/chat-composer-area";
 import { useComposerActions } from "./shell/composer/use-composer-actions";
 import { useComposerMentions } from "./shell/composer/use-composer-mentions";
 import { useComposerModelShortcuts } from "./shell/composer/use-composer-model-shortcuts";
-import { ComputerOverlay } from "./shell/computers/computer-overlay";
 import { ComputerPanel } from "./shell/computers/computer-panel";
 import { useComputerControls, useComputerState } from "./shell/computers/use-computer";
 import { HostComputerPrompt } from "./shell/host-computer-prompt";
 import { KeyboardShortcutsDialog } from "./shell/keyboard-shortcuts-dialog";
 import { rightPanelStorageKey } from "./shell/right-panel-state";
+import { ShellComputerOverlay } from "./shell/shell-computer-overlay";
 import { ShellDialogs, useShellDialogs } from "./shell/shell-dialogs";
 import { AppOverlays, SettingsOverlays } from "./shell/shell-overlays";
 import { isApplePlatform } from "./shell/shell-shortcuts";
@@ -780,8 +780,8 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
             agentSkills={agentSkills}
             onSlashOpen={refreshAgentSkills}
             onOpenLiveCall={
-              bootstrapMe?.phoneCallsEnabled === true && call?.answered?.callId
-                ? () => setOverlay({ kind: "live-call", callId: call.answered?.callId })
+              bootstrapMe?.phoneCallsEnabled === true && call?.callId
+                ? () => setOverlay({ kind: "live-call", callId: call.callId })
                 : undefined
             }
             openSettings={openSettings}
@@ -965,19 +965,17 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
       />
 
       {computerOpen && computerBot ? (
-        <ComputerOverlay
-          {...computerControls.screenProps}
+        <ShellComputerOverlay
           bot={computerBot}
-          computerViewport={computerState.computerViewport}
+          controls={computerControls}
+          viewport={computerState.computerViewport}
           recordingSkill={recordingSkill}
           teachBusy={teachBusy}
-          hasControl={computerControls.hasControl}
           composerRunning={composerRunning}
           sending={sending}
           sendError={sendError}
           onStopTeaching={stopTeaching}
           onStopRun={() => void stopRun()}
-          onRelease={computerControls.releaseComputer}
           onTakeControl={() => void openComputer(computerBot.id, true)}
           onStart={() => void openComputer(computerBot.id)}
           onRefreshTeaching={refreshActiveTeaching}

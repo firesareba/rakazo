@@ -889,87 +889,6 @@ function transportFailureDetail(error: unknown, depth = 0): string | undefined {
   );
 }
 
-export function createSafeLookup(
-  resolve: ResolveHostname = resolveHostname,
-  policy: RemoteUrlPolicy = {},
-): LookupFunction {
-  return createAddressCheckedLookup(resolve, (addresses, hostname) =>
-    assertSafeRemoteAddresses(addresses, hostname, policy),
-  );
-}
-
-function assertSafeRemoteAddresses(
-  addresses: ResolvedAddress[],
-  hostname: string,
-  policy: RemoteUrlPolicy,
-): void {
-  // Loopback stays allowed under the deployment owner's private-endpoint escape.
-  if (
-    (policy.allowPrivateEndpoint === true || policy.allowHttp === true) &&
-    isLocalhostOrLoopbackIp(hostname.replace(/^\[|\]$/g, ""))
-  ) {
-    assertLoopbackAddresses(addresses);
-    return;
-  }
-  assertAllowedAddresses(addresses, policy);
-}
-
-/** Reserved local names (localhost, .local, .internal, Docker Desktop) and non-public literals. */
-export function isPrivateRemoteMcpHostname(hostname: string): boolean {
-  const normalized = normalizeHost(hostname);
-  return (
-    isInternalHostname(normalized) ||
-    (ipVersion(normalized) !== 0 && isNonPublicAddress(normalized))
-  );
-}
-
-function assertLoopbackAddresses(addresses: ResolvedAddress[]): void {
-  if (addresses.length === 0 || addresses.some((entry) => !isLoopbackAddress(entry.address))) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-}
-
-function assertAllowedAddresses(addresses: ResolvedAddress[], policy: RemoteUrlPolicy): void {
-  if (policy.allowPrivateEndpoint === true || policy.allowHttp === true) {
-    assertUnmixedAddresses(addresses);
-    return;
-  }
-  assertPublicAddresses(addresses);
-}
-
-/** Link-local stays blocked even with the private-endpoint setting: that range holds cloud metadata, same as private credential fetches. */
-function isAlwaysBlockedAddress(address: string): boolean {
-  return isCloudMetadataAddress(address) || isLinkLocalAddress(address);
-}
-
-function assertUnmixedAddresses(addresses: ResolvedAddress[]): void {
-  if (addresses.length === 0) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-  if (addresses.some((entry) => isAlwaysBlockedAddress(entry.address))) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-  const hasPrivate = addresses.some((entry) => isNonPublicAddress(entry.address));
-  const hasPublic = addresses.some((entry) => !isNonPublicAddress(entry.address));
-  if (hasPrivate && hasPublic) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-}
-
-/** Tailnet (*.ts.net) answers are private addresses too, so they need the private-endpoint escape. */
-function assertPublicAddresses(addresses: ResolvedAddress[]): void {
-  if (addresses.length === 0) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-  if (
-    addresses.some(
-      (entry) => isCloudMetadataAddress(entry.address) || isNonPublicAddress(entry.address),
-    )
-  ) {
-    throw new ConnectionSetupError("Connector URL resolves to a private address");
-  }
-}
-
 /** Whether the server rejected the request because it no longer knows the
  * session: the request never ran there, so a fresh session may replay it. */
 export function isMcpSessionGoneError(error: unknown): boolean {
@@ -1002,3 +921,15 @@ function isMcpWaitTimeout(error: unknown): boolean {
 function brokeMcpSession(session: ScopedMcpSession, error: unknown): boolean {
   return session.connectionClosed || error instanceof RemoteMcpTransportError;
 }
+
+export {
+  createSafeLookup,
+  isPrivateRemoteMcpHostname,
+} from "./remote-mcp-addresses.js";
+
+import {
+  assertAllowedAddresses,
+  assertSafeRemoteAddresses,
+  isAlwaysBlockedAddress,
+  isPrivateRemoteMcpHostname,
+} from "./remote-mcp-addresses.js";

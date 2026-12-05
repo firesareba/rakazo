@@ -18,6 +18,7 @@ import {
   WAITING_ON_USER_RUN_STATUSES,
   withBotSpeech,
 } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { useSyncExternalStore } from "react";
 import type { LiveAudioFrame } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import type { ApiRequestContext } from "../api/api";
@@ -269,7 +270,7 @@ async function openCall(openedCallId: string, greeting?: string): Promise<void> 
     reportMobileError(error, "voice.microphone", { source: "call-audio" });
   });
   if (!state || callId !== openedCallId) return;
-  await deps.cue("start").catch(() => undefined);
+  await bestEffort("play the call's start cue", deps.cue("start"));
   if (!state || callId !== openedCallId || botEndedCall) return;
   hapticSuccess();
   opening = false;
@@ -293,14 +294,18 @@ export function hangUp(): void {
   endCall();
 }
 
+/** Loads the native pipe on demand and stops it; the module is absent in tests. */
+async function stopLiveAudioPipe(): Promise<void> {
+  const { stopLiveAudio } = await import("../../modules/rakazo-live-audio/src/LiveAudioModule");
+  await stopLiveAudio();
+}
+
 export function endCall(): void {
   livePipe?.remove();
   livePipe = undefined;
   // Deferred so tests and unsupported platforms never load the native module; the pipe
   // dies with the call even if this ever failed to load.
-  void import("../../modules/rakazo-live-audio/src/LiveAudioModule")
-    .then(({ stopLiveAudio }) => stopLiveAudio())
-    .catch(() => undefined);
+  void bestEffort("stop the live audio pipe", stopLiveAudioPipe());
   // The bot's own end_call already closed the call server-side; only a caller hang-up
   // has to say so. Fire and forget: the card is going away either way.
   if (state && !botEndedCall) {
@@ -320,7 +325,7 @@ export function endCall(): void {
   }
   turn?.abort();
   turn = null;
-  if (state) void deps.audio(false).catch(() => undefined);
+  if (state) void bestEffort("release the call's audio session", deps.audio(false));
   unwatch?.();
   unwatch = null;
   clearEchoGuard();
@@ -616,13 +621,10 @@ async function handleTranscript(raw: string): Promise<void> {
   });
   // The waiting sound follows the closing cue, and only if the bot has not answered yet.
   const cueTurn = ++turnSeq;
-  void deps
-    .cue("end")
-    .catch(() => undefined)
-    .then(() => {
-      if (state?.phase !== "thinking" || callId !== turnCallId || turnSeq !== cueTurn) return;
-      deps.waitSound("start");
-    });
+  void bestEffort("play the turn's closing cue", deps.cue("end")).then(() => {
+    if (state?.phase !== "thinking" || callId !== turnCallId || turnSeq !== cueTurn) return;
+    deps.waitSound("start");
+  });
   if (closing) {
     hangUpAfterReply = true;
     // A second goodbye replaces this timer. Clear the previous one or it can
@@ -820,7 +822,7 @@ async function switchCall(target: CallSwitch, heard: string): Promise<void> {
   });
   // The caller can hang up during either await: then nothing more is said and nobody rings.
   const stillOn = () => state !== null && callId === switchingCallId;
-  await deps.cue("end").catch(() => undefined);
+  await bestEffort("play the call's end cue", deps.cue("end"));
   if (!stillOn()) return;
   try {
     await deps.speak(botId, notice);
