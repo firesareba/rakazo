@@ -60,6 +60,10 @@ export class GeminiLiveSession implements LiveVoiceSession {
   private finished = false;
   /** Calls already delivered upstream: Gemini Live delivers some calls twice. */
   private readonly seenCalls = new Set<string>();
+  /** Calls the caller barged in on, which must not be answered back upstream. */
+  private readonly cancelledCalls = new Set<string>();
+  /** Resolves once the provider confirms the setup frame. */
+  private setupResolve: (() => void) | undefined;
 
   constructor(
     private readonly request: LiveVoiceRequest,
@@ -86,6 +90,10 @@ export class GeminiLiveSession implements LiveVoiceSession {
         () => reject(new Error("The voice session did not connect in time.")),
         OPEN_TIMEOUT_MS,
       );
+      let setupDone: (() => void) | undefined;
+      const setupTimer = setTimeout(() => {
+        setupDone?.();
+      }, OPEN_TIMEOUT_MS);
       socket.on("open", () => {
         clearTimeout(timer);
         const generationConfig: Record<string, unknown> = {
@@ -109,7 +117,12 @@ export class GeminiLiveSession implements LiveVoiceSession {
                         functionDeclarations: this.request.tools.map((tool) => ({
                           name: tool.name,
                           description: tool.description,
-                          parameters: tool.parameters,
+                          // The Schema subset takes a plain parameters object; anything with
+                          // JSON-Schema-only keywords belongs in parametersJsonSchema, and the
+                          // two are mutually exclusive, so each tool uses the one it fits.
+                          ...(hasJsonSchemaKeywords(tool.parameters)
+                            ? { parametersJsonSchema: tool.parameters }
+                            : { parameters: tool.parameters }),
                         })),
                       },
                     ],
@@ -118,10 +131,21 @@ export class GeminiLiveSession implements LiveVoiceSession {
               ...(this.request.systemInstruction
                 ? { systemInstruction: { parts: [{ text: this.request.systemInstruction }] } }
                 : {}),
+              // Without these the provider sends no transcripts at all, and the session
+              // would be audio with nothing to persist or show the caller.
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
             },
           }),
         );
-        resolve();
+        // Nothing else may be sent until the provider confirms the setup: it aborts the
+        // connection otherwise. The timeout bounds it, so a provider that never confirms
+        // still yields a usable session rather than a hung open.
+        setupDone = () => {
+          clearTimeout(setupTimer);
+          resolve();
+        };
+        this.setupResolve = setupDone;
       });
       socket.on("error", (error: Error) => {
         clearTimeout(timer);
@@ -153,17 +177,41 @@ export class GeminiLiveSession implements LiveVoiceSession {
   }
 
   respondToolResult(call: LiveToolCall, result: string): void {
+    // The caller barged in on this call: the provider already discarded it, and answering
+    // it would let the model act on a result nobody is waiting for.
+    if (this.cancelledCalls.has(call.id)) return;
     this.send({
       toolResponse: {
         functionResponses: [
           {
             id: call.id,
             name: call.name,
-            response: { result },
+            response: this.toolResponse(result),
           },
         ],
       },
     });
+  }
+
+  /**
+   * The tool's result as the object it is, not a JSON string under one key: a structured
+   * payload is what the provider reads as a settled answer, and an opaque string reads as
+   * ambiguous and makes it retry.
+   */
+  private toolResponse(result: string): Record<string, unknown> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result);
+    } catch {
+      return { status: "ok", result };
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      return { status: "ok", result };
+    const object = parsed as Record<string, unknown>;
+    return {
+      ...object,
+      status: typeof object.error === "string" ? "error" : "ok",
+    };
   }
 
   interrupt(): void {
@@ -215,6 +263,8 @@ export class GeminiLiveSession implements LiveVoiceSession {
     }
     const frame = message as {
       goAway?: unknown;
+      setupComplete?: unknown;
+      toolCallCancellation?: { ids?: unknown[] };
       toolCall?: { functionCalls?: unknown[] };
       serverContent?: {
         modelTurn?: {
@@ -226,11 +276,22 @@ export class GeminiLiveSession implements LiveVoiceSession {
         };
         inputTranscript?: unknown;
         outputTranscript?: unknown;
+        inputTranscription?: unknown;
+        outputTranscription?: unknown;
         interrupted?: boolean;
         turnComplete?: boolean;
       };
     };
     if (frame.goAway) this.emit({ kind: "closing" });
+    // The provider confirms the setup before anything else may be sent.
+    if (frame.setupComplete) {
+      this.setupResolve?.();
+      this.setupResolve = undefined;
+    }
+    // A call the caller interrupted is discarded upstream, so answering it would be wrong.
+    for (const id of frame.toolCallCancellation?.ids ?? []) {
+      if (typeof id === "string" && id) this.cancelledCalls.add(id);
+    }
     // The documented tool-call channel is the top-level `toolCall` frame. A call can also
     // arrive inside a model turn's parts, and a call the provider repeats is dropped here
     // because the answer is matched by id and running it twice is a correctness bug.
@@ -254,11 +315,15 @@ export class GeminiLiveSession implements LiveVoiceSession {
         });
       }
     }
-    if (content.inputTranscript) {
-      this.emit({ kind: "inputTranscript", text: transcriptText(content.inputTranscript) });
+    // The wire names these inputTranscription / outputTranscription; the -Transcript
+    // spellings are read too, so a provider that differs still delivers them.
+    const inputTranscript = content.inputTranscription ?? content.inputTranscript;
+    if (inputTranscript) {
+      this.emit({ kind: "inputTranscript", text: transcriptText(inputTranscript) });
     }
-    if (content.outputTranscript) {
-      this.emit({ kind: "outputTranscript", text: transcriptText(content.outputTranscript) });
+    const outputTranscript = content.outputTranscription ?? content.outputTranscript;
+    if (outputTranscript) {
+      this.emit({ kind: "outputTranscript", text: transcriptText(outputTranscript) });
     }
     if (content.interrupted) this.emit({ kind: "interrupted" });
     if (content.turnComplete) this.emit({ kind: "turnComplete" });
@@ -270,9 +335,10 @@ export class GeminiLiveSession implements LiveVoiceSession {
     const parsed = call as { id?: unknown; name?: unknown; args?: unknown };
     const name = typeof parsed.name === "string" ? parsed.name : undefined;
     if (!name) return;
-    // A call with no id cannot be answered by id, so it is not a call the session made.
-    const id = typeof parsed.id === "string" && parsed.id ? parsed.id : undefined;
-    if (!id) return;
+    // The response is matched by id when the provider sends one; without one, the call is
+    // keyed by what it is, so a repeat is still dropped and it is still answered.
+    const id =
+      typeof parsed.id === "string" && parsed.id ? parsed.id : `${name}:${stableJson(parsed.args)}`;
     if (this.seenCalls.has(id)) return;
     this.seenCalls.add(id);
     this.emit({
@@ -283,6 +349,49 @@ export class GeminiLiveSession implements LiveVoiceSession {
 }
 
 /** The call's arguments, or an empty object when the provider sent none or an unusable shape. */
+/** Keywords that only a full JSON Schema has, which the Schema subset does not accept. */
+const JSON_SCHEMA_KEYWORDS = [
+  "$schema",
+  "$id",
+  "$ref",
+  "additionalProperties",
+  "patternProperties",
+  "propertyNames",
+  "unevaluatedProperties",
+  "anyOf",
+  "oneOf",
+  "allOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "dependentRequired",
+  "dependentSchemas",
+  "prefixItems",
+  "contains",
+  "minContains",
+  "maxContains",
+];
+
+function hasJsonSchemaKeywords(schema: unknown): boolean {
+  if (typeof schema !== "object" || schema === null) return false;
+  if (Array.isArray(schema)) return schema.some(hasJsonSchemaKeywords);
+  const record = schema as Record<string, unknown>;
+  return (
+    JSON_SCHEMA_KEYWORDS.some((keyword) => keyword in record) ||
+    Object.values(record).some(hasJsonSchemaKeywords)
+  );
+}
+
+/** A stable key for a call the provider sent without an id, so a repeat is recognized. */
+function stableJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function toolArguments(value: unknown): Record<string, unknown> {
   return isPlainObject(value) ? value : {};
 }

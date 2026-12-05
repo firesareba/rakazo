@@ -12,7 +12,10 @@ class StubSocket extends EventEmitter {
     super.on(event, listener);
     if (event === "open" && !this.opened) {
       this.opened = true;
-      queueMicrotask(() => this.emit("open"));
+      queueMicrotask(() => {
+        this.emit("open");
+        this.emit("message", JSON.stringify({ setupComplete: {} }));
+      });
     }
     return this;
   }
@@ -88,6 +91,8 @@ describe("GeminiLiveVoiceProvider", () => {
       "Kore",
     );
     expect(setup.generationConfig.responseModalities).toEqual(["AUDIO"]);
+    expect(setup.inputAudioTranscription).toEqual({});
+    expect(setup.outputAudioTranscription).toEqual({});
   });
 
   it("maps microphone frames and server content into session events", async () => {
@@ -115,7 +120,7 @@ describe("GeminiLiveVoiceProvider", () => {
               },
             ],
           },
-          outputTranscript: { text: "hello there" },
+          outputTranscription: { text: "hello there" },
           interrupted: true,
           turnComplete: true,
         },
@@ -180,6 +185,29 @@ describe("GeminiLiveVoiceProvider", () => {
     ]);
   });
 
+  it("declares a JSON Schema in the field the Schema subset does not take", async () => {
+    const { session, socket } = stubbedSession([
+      {
+        name: "search",
+        description: "Search",
+        parameters: {
+          type: "object",
+          properties: { q: { anyOf: [{ type: "string" }, { type: "number" }] } },
+        },
+      },
+    ]);
+    await session.open();
+    const setup = JSON.parse(socket.sent[0]!).setup;
+    expect(setup.tools[0].functionDeclarations[0]).toEqual({
+      name: "search",
+      description: "Search",
+      parametersJsonSchema: {
+        type: "object",
+        properties: { q: { anyOf: [{ type: "string" }, { type: "number" }] } },
+      },
+    });
+  });
+
   it("emits a tool call the session asked for", async () => {
     const { session, socket } = stubbedSession();
     await session.open();
@@ -238,13 +266,13 @@ describe("GeminiLiveVoiceProvider", () => {
     expect(JSON.parse(socket.sent[1]!)).toEqual({
       toolResponse: {
         functionResponses: [
-          { id: "call-1", name: "web_search", response: { result: '{"results":["an answer"]}' } },
+          { id: "call-1", name: "web_search", response: { results: ["an answer"], status: "ok" } },
         ],
       },
     });
   });
 
-  it("drops a tool call with no id, because the answer is matched by id", async () => {
+  it("answers a tool call sent without an id, keyed by what it is", async () => {
     const { session, socket } = stubbedSession();
     await session.open();
     const events = session.events();
@@ -254,7 +282,42 @@ describe("GeminiLiveVoiceProvider", () => {
         toolCall: { functionCalls: [{ name: "web_search", args: { query: "weather" } }] },
       }),
     );
+    socket.emit(
+      "message",
+      JSON.stringify({
+        toolCall: { functionCalls: [{ name: "web_search", args: { query: "weather" } }] },
+      }),
+    );
     socket.emit("message", JSON.stringify({ goAway: {} }));
+    expect((await events.next()).value).toEqual({
+      kind: "toolCall",
+      call: {
+        id: 'web_search:{"query":"weather"}',
+        name: "web_search",
+        arguments: { query: "weather" },
+      },
+    });
+    // The repeat is dropped, so it is answered once.
     expect((await events.next()).value).toEqual({ kind: "closing" });
+  });
+
+  it("does not answer a tool call the caller interrupted", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+    socket.emit(
+      "message",
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [{ id: "call-1", name: "web_search", args: { query: "weather" } }],
+        },
+      }),
+    );
+    // The caller talked over it: the provider discards the call and names the ids.
+    socket.emit("message", JSON.stringify({ toolCallCancellation: { ids: ["call-1"] } }));
+    session.respondToolResult(
+      { id: "call-1", name: "web_search", arguments: {} },
+      JSON.stringify({ results: ["an answer"] }),
+    );
+    expect(socket.sent).toHaveLength(1);
   });
 });
