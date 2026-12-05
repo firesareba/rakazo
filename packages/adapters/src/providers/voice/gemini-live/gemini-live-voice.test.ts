@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { AdapterContext } from "@rakazo/adapter-kit";
+import type { AdapterContext, LiveToolDeclaration } from "@rakazo/adapter-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GeminiLiveSession, GeminiLiveVoiceProvider } from "./gemini-live-voice.js";
 
@@ -49,9 +49,12 @@ class StubSocket extends EventEmitter {
   }
 }
 
-function stubbedSession() {
+function stubbedSession(tools?: LiveToolDeclaration[]) {
   const socket = new StubSocket();
-  const session = new GeminiLiveSession({ apiKey: "k", voiceId: "Kore" }, () => socket as never);
+  const session = new GeminiLiveSession(
+    { apiKey: "k", voiceId: "Kore", ...(tools ? { tools } : {}) },
+    () => socket as never,
+  );
   return { session, socket };
 }
 
@@ -160,5 +163,98 @@ describe("GeminiLiveVoiceProvider", () => {
     expect(speech.mimeType).toBe("audio/wav");
     expect(new TextDecoder().decode(speech.bytes.subarray(0, 4))).toBe("RIFF");
     expect(speech.bytes.byteLength).toBe(48);
+  });
+
+  it("declares its tools to the session in the setup frame", async () => {
+    const { session, socket } = stubbedSession([
+      { name: "web_search", description: "Search the web", parameters: { type: "object" } },
+    ]);
+    await session.open();
+    const setup = JSON.parse(socket.sent[0]!).setup;
+    expect(setup.tools).toEqual([
+      {
+        functionDeclarations: [
+          { name: "web_search", description: "Search the web", parameters: { type: "object" } },
+        ],
+      },
+    ]);
+  });
+
+  it("emits a tool call the session asked for", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+
+    const events = session.events();
+    socket.emit(
+      "message",
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [{ id: "call-1", name: "web_search", args: { query: "weather" } }],
+        },
+      }),
+    );
+
+    expect((await events.next()).value).toEqual({
+      kind: "toolCall",
+      call: { id: "call-1", name: "web_search", arguments: { query: "weather" } },
+    });
+  });
+
+  it("delivers a tool call once, from either channel the provider repeats it on", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+    const events = session.events();
+    const frame = JSON.stringify({
+      toolCall: {
+        functionCalls: [{ id: "call-1", name: "web_search", args: { query: "weather" } }],
+      },
+    });
+    socket.emit("message", frame);
+    // The same call again on the top-level frame and inside a model turn: one delivery only.
+    socket.emit("message", frame);
+    socket.emit(
+      "message",
+      JSON.stringify({
+        serverContent: {
+          modelTurn: {
+            parts: [{ functionCall: { id: "call-1", name: "web_search", args: {} } }],
+          },
+        },
+      }),
+    );
+
+    expect((await events.next()).value).toMatchObject({ kind: "toolCall" });
+    socket.emit("message", JSON.stringify({ goAway: {} }));
+    expect((await events.next()).value).toEqual({ kind: "closing" });
+  });
+
+  it("answers a tool call with the frame the provider matches by id", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+    session.respondToolResult(
+      { id: "call-1", name: "web_search", arguments: {} },
+      JSON.stringify({ results: ["an answer"] }),
+    );
+    expect(JSON.parse(socket.sent[1]!)).toEqual({
+      toolResponse: {
+        functionResponses: [
+          { id: "call-1", name: "web_search", response: { result: '{"results":["an answer"]}' } },
+        ],
+      },
+    });
+  });
+
+  it("drops a tool call with no id, because the answer is matched by id", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+    const events = session.events();
+    socket.emit(
+      "message",
+      JSON.stringify({
+        toolCall: { functionCalls: [{ name: "web_search", args: { query: "weather" } }] },
+      }),
+    );
+    socket.emit("message", JSON.stringify({ goAway: {} }));
+    expect((await events.next()).value).toEqual({ kind: "closing" });
   });
 });

@@ -13,6 +13,13 @@ import { bestEffort, getLogger } from "@rakazo/logging";
 import type { VoiceDeps } from "./voice.js";
 import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
 
+/** What a live call needs beyond the voice deps: its own tools, and the tool runtime. */
+export interface LiveCallDeps extends VoiceDeps {
+  prisma: PrismaClient;
+  /** The tool scope a call runs its tools under; absent outside the API process. */
+  runTools?: LiveToolRuntime;
+}
+
 /**
  * One live voice session per call, owned by the server. The session is opened when a call is
  * answered and closed when it ends, so it outlives any single client: the microphone pipe may
@@ -110,6 +117,8 @@ interface LiveCallTools {
   declarations: LiveToolDeclaration[];
   /** What the session was declared: a name outside this set is refused before it runs. */
   declared: Set<string>;
+  /** Provider call ids already answered, so a repeated id runs nothing twice. */
+  answered: Set<string>;
   scope?: Promise<LiveToolScope | undefined>;
   /** Serializes the session's tool calls so one approval window never overlaps another. */
   work?: Promise<void>;
@@ -117,6 +126,8 @@ interface LiveCallTools {
 
 /** How long a spoken approval is held before silence counts as approving it. */
 const APPROVAL_WINDOW_MS = 12_000;
+/** How long the ask has to start being spoken before the hold starts without it. */
+const APPROVAL_LEAD_IN_MS = 3_000;
 
 const sessions = new Map<string, LiveCallSession>();
 
@@ -129,7 +140,7 @@ export type LiveSessionStart =
  * session for the call is reused: a second answering surface must not open a second one.
  */
 export async function openLiveForCall(
-  deps: VoiceDeps & { prisma: PrismaClient; runTools?: LiveToolRuntime },
+  deps: LiveCallDeps,
   actor: Actor,
   input: {
     callId: string;
@@ -230,6 +241,7 @@ async function declaredTools(
     runtime,
     declarations,
     declared: new Set(declarations.map((tool) => tool.name)),
+    answered: new Set(),
   };
 }
 
@@ -447,9 +459,9 @@ async function pump(entry: LiveCallSession): Promise<void> {
  */
 function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void {
   const tools = entry.tools;
-  if (!tools || !entry.botId || !entry.threadId) {
+  if (!tools || !entry.botId || !entry.threadId || entry.closed) {
     // The session only ever calls what it was declared; a session with no declarations
-    // cannot reach this, and one whose scope vanished mid-call answers its own failure.
+    // cannot reach this, and one whose call is over has no scope left to run in.
     void answerToolCall(entry, call, {
       error: "This call can no longer run that action.",
     });
@@ -462,6 +474,10 @@ function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void 
     });
     return;
   }
+  // The provider answers a call by its id, so a repeated id is a repeat of the same call:
+  // running it twice is a correctness bug, and it is answered once.
+  if (tools.answered.has(call.id)) return;
+  tools.answered.add(call.id);
   // One call at a time: the next waits for this one, so its spoken approval window never
   // overlaps another's, and a caller never hears two asks at once.
   tools.work = (tools.work ?? Promise.resolve()).then(async () => {
@@ -475,6 +491,8 @@ function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void 
     try {
       const result = await scope.applyTool(call.name, call.arguments, `live:${call.id}`);
       await answerToolCall(entry, call, result);
+      // Hanging up is the one call that ends the conversation it ran in.
+      if (call.name === "end_call") closeLiveForCall(entry.callId);
     } catch (error) {
       getLogger().warn("a live call's tool call failed", {
         error,
@@ -542,18 +560,35 @@ async function speakApproval(
   // not the caller's refusal, and it reaches the audit trail as one.
   entry.session.sendText(`${prompt}. Stay quiet to approve, or say something to stop it.`);
   return new Promise<"approved" | "denied">((resolve) => {
+    // A call already over has no answer to give: its abort has already fired, and a
+    // listener added to an aborted signal never runs, so this is checked here.
+    if (entry.controller.signal.aborted) {
+      resolve("denied");
+      return;
+    }
     let settled = false;
+    /** The hold starts when the ask is audible, so the caller is never timed out while
+     * still listening to it; a short lead-in bounds it if nothing is ever spoken. */
+    let holding: ReturnType<typeof setTimeout> | undefined;
+    const leadIn = setTimeout(startHold, APPROVAL_LEAD_IN_MS);
     const attached = attachLivePipe(entry.callId, (frame) => {
-      // The caller started talking over the ask: that is a no.
-      if (!settled && frame.kind === "interrupted") finish("denied");
+      if (settled) return;
+      // Talking over the ask is a no, whether the ask is still being spoken or not.
+      if (frame.kind === "interrupted") return finish("denied");
+      if (frame.kind === "audio") startHold();
     });
-    const timer = setTimeout(() => finish("approved"), APPROVAL_WINDOW_MS);
     const onAbort = () => finish("denied");
     entry.controller.signal.addEventListener("abort", onAbort);
+    function startHold() {
+      if (holding || settled) return;
+      clearTimeout(leadIn);
+      holding = setTimeout(() => finish("approved"), APPROVAL_WINDOW_MS);
+    }
     function finish(verdict: "approved" | "denied") {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(leadIn);
+      clearTimeout(holding);
       entry.controller.signal.removeEventListener("abort", onAbort);
       attached?.detached();
       resolve(verdict);

@@ -1,7 +1,6 @@
 import { ORPCError } from "@orpc/server";
 import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError, VoiceAccountError } from "@rakazo/adapter-kit";
-import type { LiveToolRuntime } from "@rakazo/adapters";
 import {
   createVoiceProvider,
   isModelConnectionVoiceSecret,
@@ -62,11 +61,6 @@ export interface VoiceDeps {
   env?: { mcpAllowPrivateEndpoint?: boolean; deploymentVoice?: DeploymentVoice };
   /** Set only when `VOICE_SUMMARY_MIN_CHARS` turns spoken summaries on. */
   speechSummary?: { summarize: SpeechSummarizer; minChars: number };
-  /**
-   * The tool scope a live voice call runs its tools under. Absent outside the API process,
-   * which is the only one that can hold a live session; tests build calls without it.
-   */
-  runTools?: LiveToolRuntime;
 }
 
 /** A self-hosted speech server on a private address is limited like model endpoints. */

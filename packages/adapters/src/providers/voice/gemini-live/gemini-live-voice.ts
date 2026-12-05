@@ -2,7 +2,6 @@ import type {
   AdapterContext,
   AdapterDescriptor,
   LiveToolCall,
-  LiveToolDeclaration,
   LiveVoiceAudioFrame,
   LiveVoiceEvent,
   LiveVoiceRequest,
@@ -27,7 +26,10 @@ const LIVE_MODELS: VoiceModelInfo[] = [
   { id: "gemini-3.8-live", label: "Gemini 3.8 Live" },
   { id: "gemini-3.8-live-extended-thinking", label: "Gemini 3.8 Live Extended Thinking" },
   { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live" },
-  { id: "gemini-2.5-flash-native-audio-preview-12-2025", label: "Gemini 2.5 Flash Native Audio Dialog" },
+  {
+    id: "gemini-2.5-flash-native-audio-preview-12-2025",
+    label: "Gemini 2.5 Flash Native Audio Dialog",
+  },
 ];
 const LIVE_VOICES: VoiceInfo[] = [
   { id: "Aoede", label: "Aoede" },
@@ -213,11 +215,13 @@ export class GeminiLiveSession implements LiveVoiceSession {
     }
     const frame = message as {
       goAway?: unknown;
+      toolCall?: { functionCalls?: unknown[] };
       serverContent?: {
         modelTurn?: {
           parts?: Array<{
             inlineData?: { data?: string; mimeType?: string; mime_type?: string };
             inline_data?: { data?: string; mimeType?: string; mime_type?: string };
+            functionCall?: unknown;
           }>;
         };
         inputTranscript?: unknown;
@@ -227,6 +231,16 @@ export class GeminiLiveSession implements LiveVoiceSession {
       };
     };
     if (frame.goAway) this.emit({ kind: "closing" });
+    // The documented tool-call channel is the top-level `toolCall` frame. A call can also
+    // arrive inside a model turn's parts, and a call the provider repeats is dropped here
+    // because the answer is matched by id and running it twice is a correctness bug.
+    for (const call of [
+      ...(frame.toolCall?.functionCalls ?? []),
+      ...(frame.serverContent?.modelTurn?.parts ?? [])
+        .map((part) => part.functionCall)
+        .filter(Boolean),
+    ])
+      this.emitToolCall(call);
     const content = frame.serverContent;
     if (!content) return;
     for (const part of content.modelTurn?.parts ?? []) {
@@ -235,7 +249,8 @@ export class GeminiLiveSession implements LiveVoiceSession {
         this.emit({
           kind: "audio",
           pcm: new Uint8Array(Buffer.from(inline.data, "base64")),
-          sampleRate: parsePcmContentType(inline.mimeType ?? inline.mime_type ?? "")?.sampleRate ?? 24000,
+          sampleRate:
+            parsePcmContentType(inline.mimeType ?? inline.mime_type ?? "")?.sampleRate ?? 24000,
         });
       }
     }
@@ -248,6 +263,32 @@ export class GeminiLiveSession implements LiveVoiceSession {
     if (content.interrupted) this.emit({ kind: "interrupted" });
     if (content.turnComplete) this.emit({ kind: "turnComplete" });
   }
+
+  /** One function call the session asked for, unless this session already delivered it. */
+  private emitToolCall(call: unknown): void {
+    if (!call || typeof call !== "object") return;
+    const parsed = call as { id?: unknown; name?: unknown; args?: unknown };
+    const name = typeof parsed.name === "string" ? parsed.name : undefined;
+    if (!name) return;
+    // A call with no id cannot be answered by id, so it is not a call the session made.
+    const id = typeof parsed.id === "string" && parsed.id ? parsed.id : undefined;
+    if (!id) return;
+    if (this.seenCalls.has(id)) return;
+    this.seenCalls.add(id);
+    this.emit({
+      kind: "toolCall",
+      call: { id, name, arguments: toolArguments(parsed.args) } satisfies LiveToolCall,
+    });
+  }
+}
+
+/** The call's arguments, or an empty object when the provider sent none or an unusable shape. */
+function toolArguments(value: unknown): Record<string, unknown> {
+  return isPlainObject(value) ? value : {};
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function transcriptText(transcript: unknown): string {

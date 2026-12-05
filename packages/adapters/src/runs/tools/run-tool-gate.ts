@@ -640,26 +640,6 @@ export async function gateToolCall(
       !ctx.thread.groupId,
   };
 
-  // A live voice turn cannot show the card: its scope speaks the approval instead, and the
-  // caller answers by going quiet (approved) or talking over it (denied).
-  if (needsApproval && applied && ctx.liveApproval) {
-    const verdict = await ctx.liveApproval({
-      name,
-      args,
-      prompt: approvalActionName(name, args, card.batch, ctx.secrets),
-    });
-    if (verdict === "denied") {
-      await auditToolCall(ctx, name, "denied", { reason: "voice_denied" });
-      return {
-        result: refusal(
-          "approval_denied",
-          "The user did not approve this on the call. Do not try it another way; tell them it was not approved.",
-        ),
-      };
-    }
-    // The spoken approval is the approval: the effect was already recorded and is allowed.
-    return { call: { ...call, bypassApproval: true } };
-  }
   if (applied?.duplicate) {
     const gate = resolveDuplicateEffectGate(applied.effect, name);
     if (gate.action === "return") {
@@ -726,6 +706,28 @@ export async function gateToolCall(
       if (early !== undefined) return { result: early, replayed: true };
     }
   } else if (needsApproval && applied) {
+    // A live voice turn cannot show the card: its scope speaks the approval instead, and
+    // the caller answers by going quiet (approved) or talking over it (denied). This runs
+    // after the duplicate-effect gate above, so a repeated call is still answered from its
+    // stored result rather than spoken for again.
+    if (ctx.liveApproval) {
+      const verdict = await ctx.liveApproval({
+        name,
+        args,
+        prompt: approvalActionName(name, args, card.batch, ctx.secrets),
+      });
+      if (verdict === "denied") {
+        await auditToolCall(ctx, name, "denied", { reason: "voice_denied" });
+        return {
+          result: refusal(
+            "approval_denied",
+            "The user did not approve this on the call. Do not try it another way; tell them it was not approved.",
+          ),
+        };
+      }
+      // The spoken approval is the approval: the effect was recorded and is allowed.
+      return { call: { ...call, bypassApproval: true } };
+    }
     return { result: await requestApproval(ctx, call, card) };
   } else if (call.bypassApproval && applied) {
     const early = await call.claimOrReturn("intended");

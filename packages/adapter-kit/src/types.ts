@@ -1168,6 +1168,8 @@ export interface BackgroundJobPayloads {
   /** Drop the run-only logins and codes of a run still waiting on someone after the expiry. */
   "run.forget-secrets": { runId: string };
   "approval.expire": { runId: string; effectId: string };
+  /** Ends a live voice call's tool run row, which waits on nobody, if its call never did. */
+  "live-tools.expire": { callId: string };
   /** A paired device did not answer an invocation by its deadline. */
   "device.invocation-expire": { invocationId: string };
   /** The bot's call rang out: mark it missed if nobody answered. */

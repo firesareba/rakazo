@@ -462,6 +462,7 @@ describe("live tool dispatch", () => {
       callId: "call-tools-9",
       spaceId: "space-1",
     });
+    closeLiveForCall("call-tools-10");
   });
 
   it("opens no session tools when the thread is not the bot's own", async () => {
@@ -499,6 +500,38 @@ describe("live tool dispatch", () => {
       { id: "call-1", name: "web_search", arguments: { query: "weather" } },
       JSON.stringify({ results: ["an answer"] }),
     );
+  });
+
+  it("runs a tool call once when the provider repeats its id", async () => {
+    const applyTool = vi.fn().mockResolvedValue({ ok: true });
+    const { driver, session } = await openCall("call-tools-8", { scope: { applyTool } });
+    const respondToolResult = session.respondToolResult as ReturnType<typeof vi.fn>;
+    const call = {
+      id: "call-1",
+      name: "web_search",
+      arguments: { query: "weather" },
+    } as const;
+
+    driver.emit({ kind: "toolCall", call });
+    driver.emit({ kind: "toolCall", call });
+
+    await vi.waitFor(() => expect(respondToolResult).toHaveBeenCalledTimes(1));
+    expect(applyTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a tool call that arrives after the call closed", async () => {
+    const applyTool = vi.fn();
+    const { driver, session } = await openCall("call-tools-10", { scope: { applyTool } });
+    const respondToolResult = session.respondToolResult as ReturnType<typeof vi.fn>;
+
+    closeLiveForCall("call-tools-10");
+    driver.emit({
+      kind: "toolCall",
+      call: { id: "call-1", name: "web_search", arguments: { query: "weather" } },
+    });
+
+    await vi.waitFor(() => expect(respondToolResult).toHaveBeenCalledTimes(1));
+    expect(applyTool).not.toHaveBeenCalled();
   });
 
   it("refuses a tool the session was never declared", async () => {
@@ -617,9 +650,10 @@ describe("spoken approval", () => {
       });
       await vi.waitFor(() => expect(tools.scope).toHaveBeenCalledTimes(1));
       const asking = ask!({ prompt: "search the web" });
-      // The ask is spoken, then held: silence approves it.
+      // The ask is spoken, and the hold starts once it is audible: silence approves.
       await vi.waitFor(() => expect(session.texts.length).toBe(1));
       expect(String(session.texts[0])).toContain("search the web");
+      driver.emit({ kind: "audio", pcm: new Uint8Array([1]), sampleRate: 24000 });
       vi.advanceTimersByTime(60_000);
       await expect(asking).resolves.toBe("approved");
     } finally {

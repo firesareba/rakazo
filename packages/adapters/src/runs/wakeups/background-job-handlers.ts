@@ -67,6 +67,7 @@ import { expireRunSecrets } from "../../secrets/run-secrets-expiry.js";
 import { retrySecretCleanup } from "../../secrets/secret-cleanup.js";
 import { deliverTaskCallback } from "../../tasks/task-callbacks.js";
 import type { createRunExecutor } from "../executor/executor.js";
+import { expireLiveToolScope } from "../tools/live-tool-context.js";
 
 type Tenant = { spaceId: string; userId: string };
 
@@ -416,6 +417,11 @@ export function createBackgroundJobHandlers(deps: {
     "call.expire": spaceWork(thread, async (payload) => {
       await settleCallRequest(deps, { ...payload, from: ["ringing"], status: "missed" });
     }),
+    // A live call's tool row waits on nobody, so a call whose process died leaves it
+    // hanging; this is its only end. A call that ended normally deletes the job.
+    "live-tools.expire": async (payload) => {
+      await expireLiveToolScope(deps, payload);
+    },
     "cloud_agent.poll": spaceWork(cloudAgent, async (payload) => {
       await pollCloudAgent(
         {

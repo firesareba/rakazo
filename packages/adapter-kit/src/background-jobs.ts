@@ -35,6 +35,7 @@ const payloadSchemas = {
   "skill.teaching-expire": z.object({ skillId: z.string().min(1) }),
   "run.forget-secrets": z.object({ runId: z.string().min(1) }),
   "approval.expire": z.object({ runId: z.string().min(1), effectId: z.string().min(1) }),
+  "live-tools.expire": z.object({ callId: z.string().min(1) }),
   "device.invocation-expire": z.object({ invocationId: z.string().min(1) }),
   "call.expire": z.object({ threadId: z.string().min(1), callId: z.string().min(1) }),
   // The member whose turn asked for it, who pays; older jobs name only the thread.
@@ -350,6 +351,18 @@ export function approvalExpireJob(
     payload: { runId, effectId },
     availableAt,
     replaceKey: `approval.expire:${effectId}`,
+  };
+}
+
+/** The backup that ends a live voice call's tool row if its call never did. */
+export const liveToolsExpireJobKey = (callId: string) => `live-tools.expire:${callId}`;
+
+export function liveToolsExpireJob(callId: string, availableAt: Date): BackgroundJob {
+  return {
+    name: "live-tools.expire",
+    payload: { callId },
+    availableAt,
+    replaceKey: liveToolsExpireJobKey(callId),
   };
 }
 

@@ -1,4 +1,5 @@
-import type { ConnectorTool, LiveToolDeclaration } from "@rakazo/adapter-kit";
+import type { ConnectorTool, JobTransaction, LiveToolDeclaration } from "@rakazo/adapter-kit";
+import { liveToolsExpireJob, liveToolsExpireJobKey } from "@rakazo/adapter-kit";
 import { disabledBuiltinToolSet } from "@rakazo/contracts";
 import { CALL_CLIENT_NONCE_PREFIX } from "@rakazo/core";
 import type { Bot, Computer, Run, Task, Thread } from "@rakazo/db";
@@ -25,8 +26,9 @@ import { applyTool } from "./run-tools.js";
  * A duplex session decides for itself which tool to call, so it needs the same tool
  * machinery a run turn uses — the approval gate, effects, audit and the refusal paths —
  * without a model turn to hang them on. This builds that scope over one run row per
- * call: the row carries the effects and audit writes, and it is queued but not due, so
- * no worker ever turns the call's tools into an unattended model turn.
+ * call: the row carries the effects and audit writes, and it waits on nobody, so no
+ * worker ever turns the call's tools into an unattended turn. A backup job keyed to the
+ * call ends the row if the call's process dies before it can.
  */
 
 /** Never declared to a live session: a spoken approval must not cover these. */
@@ -36,12 +38,13 @@ const LIVE_EXCLUDED_TOOLS = new Set([
   "paid_request",
   "purchase_status",
   "service_call",
-  // Stored credentials: asking for one, and removing what holds one.
+  // Stored credentials: asking for one, removing what holds one, and writing a new one.
   "request_secret",
   "secret_request",
   "forget_secret",
   "generate_secret",
   "remove_mcp_server",
+  "add_mcp_server",
   // Deletions and other changes a spoken approval must not stand behind.
   "delete_email",
   "delete_shared_memory",
@@ -77,11 +80,10 @@ const LIVE_TASK_PROMPT =
   "Live voice call tools: the actions the caller asked for by voice, run one call at a time.";
 
 /**
- * How long a call's tool row may sit unfinished before the stuck-work sweep ends it. The
- * row is not due before then, so nothing starts it as a turn; a call that ends normally
- * finishes its own row long before this.
+ * How long a call's tool row may sit unfinished before its backup job ends it. A call that
+ * ends normally finishes its own row long before this; this is the crash path only.
  */
-const LIVE_TOOL_ROW_LIFETIME_MS = 60 * 60 * 1000;
+const LIVE_TOOL_ROW_TIMEOUT_MS = 15 * 60 * 1000;
 
 export function liveToolRunClientNonce(callId: string): string {
   return `${CALL_CLIENT_NONCE_PREFIX}${callId}:live-tools`;
@@ -212,7 +214,7 @@ export function createLiveToolRuntime(deps: ExecutorDeps): LiveToolRuntime {
         runId: run.id,
         applyTool: (name, args, executionId) =>
           applyTool(ctx, name, args, executionId, undefined, undefined),
-        finish: () => finishToolRun(deps, run),
+        finish: () => finishToolRun(deps, call, run),
       };
     },
 
@@ -221,7 +223,7 @@ export function createLiveToolRuntime(deps: ExecutorDeps): LiveToolRuntime {
         where: {
           spaceId,
           clientNonce: liveToolRunClientNonce(callId),
-          status: "queued",
+          status: "waiting_input",
         },
         data: { status: "cancelled", completedAt: new Date(), leaseOwner: null },
       });
@@ -240,9 +242,9 @@ async function memoryCapability(deps: ExecutorDeps, spaceId: string) {
 }
 
 /**
- * The call's run row: queued, but not due for an hour. The run starter only dispatches a
- * queued run whose `wakeAt` has passed, so no worker turns the call's tools into a turn,
- * and the stuck-work sweep ends the row if the call's process dies before it can.
+ * The call's run row, waiting on nobody: the run starter only dispatches a run whose
+ * `wakeAt` has passed, and this row has none, so no worker turns the call's tools into a
+ * turn. Its backup job, keyed to the call, is the row's only end besides the call's own.
  */
 async function openToolRun(
   deps: ExecutorDeps,
@@ -251,49 +253,87 @@ async function openToolRun(
 ): Promise<Run> {
   const clientNonce = liveToolRunClientNonce(call.callId);
   const existing = await deps.prisma.run.findFirst({
-    where: { spaceId: actor.spaceId, clientNonce },
+    where: { spaceId: actor.spaceId, clientNonce, status: "waiting_input" },
   });
   if (existing) return existing;
-  const task = await deps.prisma.task.create({
-    data: {
-      spaceId: actor.spaceId,
-      botId: call.botId,
-      threadId: call.threadId,
-      userId: actor.userId,
-      prompt: LIVE_TASK_PROMPT,
-      status: "queued",
-    },
-  });
-  return deps.prisma.run.create({
-    data: {
-      spaceId: actor.spaceId,
-      botId: call.botId,
-      threadId: call.threadId,
-      taskId: task.id,
-      userId: actor.userId,
-      // Queued, but not due: no worker starts it, and the stuck-work sweep is its bound
-      // if the call's process dies before it can finish. A live call finishes it itself.
-      status: "queued",
-      trigger: "user",
-      clientNonce,
-      wakeAt: new Date(Date.now() + LIVE_TOOL_ROW_LIFETIME_MS),
-      leaseOwner: LIVE_TOOL_LEASE_OWNER,
-      leaseFence: 1,
-    },
+  // The row, its task and the backup job that ends them if the call's process dies commit
+  // together, so a crash cannot leave a row with no end and no job to end it.
+  return deps.prisma.$transaction(async (tx) => {
+    const task = await tx.task.create({
+      data: {
+        spaceId: actor.spaceId,
+        botId: call.botId,
+        threadId: call.threadId,
+        userId: actor.userId,
+        prompt: LIVE_TASK_PROMPT,
+        status: "queued",
+      },
+    });
+    const run = await tx.run.create({
+      data: {
+        spaceId: actor.spaceId,
+        botId: call.botId,
+        threadId: call.threadId,
+        taskId: task.id,
+        userId: actor.userId,
+        status: "waiting_input",
+        trigger: "user",
+        clientNonce,
+        leaseOwner: LIVE_TOOL_LEASE_OWNER,
+        leaseFence: 1,
+      },
+    });
+    await deps.jobs.enqueueIn(
+      tx as JobTransaction,
+      liveToolsExpireJob(call.callId, new Date(Date.now() + LIVE_TOOL_ROW_TIMEOUT_MS)),
+    );
+    return run;
   });
 }
 
-/** Completes the run and its task when the call ends, so neither row is left hanging. */
-async function finishToolRun(deps: ExecutorDeps, run: Run): Promise<void> {
+/**
+ * Completes the run and its task when the call ends, so neither row is left hanging and the
+ * backup job that would have ended them has nothing left to do.
+ */
+async function finishToolRun(
+  deps: ExecutorDeps,
+  call: { callId: string },
+  run: Run,
+): Promise<void> {
   const finished = await deps.prisma.run.updateMany({
-    where: { id: run.id, status: "queued", leaseOwner: LIVE_TOOL_LEASE_OWNER },
+    where: { id: run.id, status: "waiting_input", leaseOwner: LIVE_TOOL_LEASE_OWNER },
     data: { status: "completed", completedAt: new Date(), leaseOwner: null },
   });
+  await deps.jobs.cancel(liveToolsExpireJobKey(call.callId));
   if (finished.count !== 1) return;
   await bestEffort(
     "completing the call's tool task",
     deps.prisma.task.updateMany({ where: { id: run.taskId }, data: { status: "completed" } }),
   );
+}
+
+/**
+ * Ends a live call's tool row and its task, for the call that never ended: the row waits on
+ * nobody, so this job is its only end besides the call's own. The row's nonce names one
+ * call, so it is matched on that alone.
+ */
+export async function expireLiveToolScope(
+  deps: Pick<ExecutorDeps, "prisma">,
+  input: { callId: string },
+): Promise<void> {
+  const run = await deps.prisma.run.findFirst({
+    where: { clientNonce: liveToolRunClientNonce(input.callId), status: "waiting_input" },
+    select: { id: true, taskId: true },
+  });
+  if (!run) return;
+  await deps.prisma.$transaction(async (tx) => {
+    const cancelled = await tx.run.updateMany({
+      where: { id: run.id, status: "waiting_input", leaseOwner: LIVE_TOOL_LEASE_OWNER },
+      data: { status: "cancelled", completedAt: new Date(), leaseOwner: null },
+    });
+    if (cancelled.count !== 1) return;
+    await tx.task.updateMany({ where: { id: run.taskId }, data: { status: "cancelled" } });
+  });
 }
 
 /**
@@ -319,6 +359,9 @@ async function buildToolContext(
   const task = await scopeDeps.prisma.task.findUniqueOrThrow({ where: { id: run.taskId } });
   const abortController = new AbortController();
   signal.addEventListener("abort", () => abortController.abort(), { once: true });
+  // Nothing stops the model here, because no model runs: only the call's own end aborts,
+  // and that must end the tools too, so this one stays un-aborted.
+  const runtimeAbortController = new AbortController();
   const runSecrets = [...scopeDeps.secrets];
   const computer = bot.computer!;
   // No connector tools are declared to a live session, so no plugin reaches one: the map
@@ -361,7 +404,7 @@ async function buildToolContext(
       signal: abortController.signal,
     },
     abortController,
-    runtimeAbortController: abortController,
+    runtimeAbortController,
     fleetRun: {
       spaceId: run.spaceId,
       userId: run.userId,
@@ -381,6 +424,8 @@ async function buildToolContext(
       conversationThreadId: thread.id,
       voiceCall: true,
       callEndRun: false,
+      // A call's request nonce is one per utterance, so this holds the tool row's own:
+      // callIdFromClientNonce recovers the call's id from it, as it does from any of them.
       callClientNonce: liveToolRunClientNonce(input.call.callId),
       peerMessage: undefined,
       userComputerOwner: undefined,

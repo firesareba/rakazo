@@ -35,8 +35,9 @@ describe("liveCallTools", () => {
       "secret_request",
       "forget_secret",
       "generate_secret",
-      // Removing a stored MCP server takes its saved credentials with it.
+      // Writing or removing what holds stored credentials.
       "remove_mcp_server",
+      "add_mcp_server",
       "delete_email",
       "delete_shared_memory",
       "forget_memory",
