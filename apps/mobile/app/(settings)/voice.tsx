@@ -21,7 +21,7 @@ import { bestEffort } from "@rakazo/logging/best-effort";
 import { isCancelledError } from "@tanstack/react-query";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DisclosureRow } from "../../components/models/model-connection-fields";
 import { VoiceModelConnectionActions } from "../../components/models/voice-model-connection-actions";
@@ -34,6 +34,7 @@ import {
   loadCallAutoLanguage,
   saveCallAutoLanguage,
 } from "../../lib/calls/call-language-preference";
+import { loadCallMode, ringsWithoutCallKit, setCallMode } from "../../lib/calls/call-mode";
 import {
   loadCallGreetingEnabled,
   loadCallSoundsEnabled,
@@ -162,6 +163,7 @@ export default function VoiceSettings() {
   const [waitSound, setWaitSound] = useState<boolean | null>(null);
   const [callGreeting, setCallGreeting] = useState<boolean | null>(null);
   const [autoLanguage, setAutoLanguage] = useState<boolean | null>(null);
+  const [inAppRing, setInAppRing] = useState(false);
   // Prevent stale reads from overwriting a saved preference.
   const callPrefsRevision = useRef(0);
   const callPrefSaving = useRef(false);
@@ -272,6 +274,7 @@ export default function VoiceSettings() {
         if (failed?.status === "rejected") {
           setError(errorText(failed.reason, t`Could not load voice settings`));
         }
+        void loadCallMode().then(() => setInAppRing(ringsWithoutCallKit()));
       });
     }, [deviceSettings, open, t]),
   );
@@ -343,6 +346,18 @@ export default function VoiceSettings() {
     } finally {
       setPending(null);
     }
+  }
+
+  /** Calls ring in the app instead of through CallKit: no paid developer account required. */
+  function updateInAppRing(next: boolean) {
+    const previous = inAppRing;
+    setInAppRing(next);
+    void loadCallMode()
+      .then(() => setCallMode(next))
+      .catch(() => {
+        setInAppRing(previous);
+        setError(t`Could not save that setting`);
+      });
   }
 
   async function chooseProvider(nextProvider: string) {
@@ -971,6 +986,21 @@ export default function VoiceSettings() {
                 }
               />
             </View>
+            {Platform.OS === "ios" ? (
+              <View style={[styles.groupRow, styles.groupDivider]}>
+                <View style={styles.rowCopy}>
+                  <Text style={styles.cardTitle}>{t`Ring without CallKit`}</Text>
+                  <Text style={styles.rowDetail}>
+                    {t`Rings in the app while it is open. A paid developer account is needed for CallKit ringing when it is closed.`}
+                  </Text>
+                </View>
+                <NativeSwitch
+                  accessibilityLabel={t`Ring without CallKit`}
+                  value={inAppRing}
+                  onValueChange={updateInAppRing}
+                />
+              </View>
+            ) : null}
           </View>
         ) : null}
       </ScrollView>

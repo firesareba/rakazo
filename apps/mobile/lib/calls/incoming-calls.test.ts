@@ -23,13 +23,17 @@ const fake = vi.hoisted(() => ({
   autoLanguage: false,
   transcribe: true,
   preferenceError: false,
+  inAppRing: false,
+  appState: null as string | null,
 }));
 vi.mock("expo-modules-core", () => ({ requireOptionalNativeModule: () => fake.native }));
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: async () => {
+  getItemAsync: async (key: string) => {
     if (fake.preferenceError) throw new Error("Settings unavailable");
+    if (key === "rakazo.calls.without-callkit") return fake.inAppRing ? "true" : null;
     return fake.autoLanguage ? "1" : null;
   },
+  setItemAsync: async () => undefined,
 }));
 vi.mock("expo-notifications", () => ({
   setNotificationCategoryAsync: async () => {},
@@ -40,7 +44,9 @@ vi.mock("expo-notifications", () => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AppState: {
-    currentState: "active",
+    get currentState() {
+      return fake.appState ?? "active";
+    },
     addEventListener: (_event: string, callback: (state: string) => void) => {
       fake.onAppState = callback;
       return { remove() {} };
@@ -83,6 +89,7 @@ vi.mock("../api/session", () => ({
 }));
 
 import { registerCallPushToken } from "../notifications/push";
+import { setCallMode } from "./call-mode";
 import { endCall, hangUp } from "./call-session";
 import {
   endedStreamCallCount,
@@ -90,6 +97,7 @@ import {
   respondToMobileCall,
   startIncomingCalls,
   stopIncomingCalls,
+  usesNativeIncomingCallRingtone,
 } from "./incoming-calls";
 
 const bot = { id: "bot-1", spaceId: "space-1", name: "Caller", color: "", avatarSet: undefined };
@@ -118,6 +126,8 @@ beforeEach(() => {
   fake.autoLanguage = false;
   fake.transcribe = true;
   fake.preferenceError = false;
+  fake.inAppRing = false;
+  fake.appState = null;
   vi.clearAllMocks();
   fake.native.incomingState.mockResolvedValue({ token: "", actions: [] });
   fake.rpc.mockImplementation(async (path: string) => {
@@ -684,5 +694,54 @@ describe("mobile incoming calls", () => {
     fake.onEvent?.([]);
     expect(getIncomingCall()).toBeNull();
     expect(fake.native.endIncomingCall).toHaveBeenCalledWith("call-1");
+  });
+});
+
+describe("ringing without CallKit", () => {
+  beforeEach(async () => {
+    // Set directly rather than through storage: the mode is read once at startup and cached,
+    // so a mocked read would not reach a module already loaded by an earlier test.
+    fake.inAppRing = true;
+    await setCallMode(true);
+  });
+  afterEach(async () => {
+    await setCallMode(false);
+  });
+
+  it("does not tell CallKit about an incoming call", async () => {
+    await ring();
+    fake.native.incomingState.mockResolvedValue({ token: "", actions: [], ringing: [] });
+    fake.onEvent?.([{ ...bot, incomingCall: block() }]);
+    // The app's own screen rings instead, so the system ring is not also raised.
+    expect(fake.native.reportIncomingCall).not.toHaveBeenCalled();
+    expect(getIncomingCall()).not.toBeNull();
+  });
+
+  it("plays its own ringtone rather than deferring to the system one", () => {
+    expect(usesNativeIncomingCallRingtone()).toBe(false);
+  });
+
+  it("registers no VoIP push token, since there is none to send", async () => {
+    fake.native.incomingState.mockResolvedValue({
+      token: "tok",
+      actions: [{ action: "answer", ...block() }],
+    });
+    await ring();
+    await tick();
+    expect(fake.native.finishAnswer).toHaveBeenCalled();
+    expect(registerCallPushToken).not.toHaveBeenCalled();
+  });
+
+  it("still rings through CallKit when the setting is off", async () => {
+    await setCallMode(false);
+    // The stream rings the system ring on iOS and whenever the app is not in front, which is
+    // the path a backgrounded Android build and an iOS one both take.
+    fake.appState = "background";
+    await ring();
+    fake.native.incomingState.mockResolvedValue({ token: "", actions: [], ringing: [] });
+    fake.onEvent?.([{ ...bot, incomingCall: block() }]);
+    expect(fake.native.reportIncomingCall).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1", botId: "bot-1" }),
+    );
   });
 });

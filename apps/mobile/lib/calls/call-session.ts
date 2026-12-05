@@ -1,6 +1,5 @@
 import { ph, t } from "@lingui/core/macro";
 import type { BotAvatarSet } from "@rakazo/contracts";
-import type { LiveAudioFrame } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import type { CallExchange } from "@rakazo/core";
 import {
   AiConsentBlocked,
@@ -20,6 +19,7 @@ import {
   withBotSpeech,
 } from "@rakazo/core";
 import { useSyncExternalStore } from "react";
+import type { LiveAudioFrame } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import type { ApiRequestContext } from "../api/api";
 import { configureSessionEndHangUp } from "../api/api-server";
 import type { MobileMessage, MobileSnapshot } from "../api/mobile-types";
@@ -32,6 +32,7 @@ import type { VoiceClip } from "../voice/voice-clip";
 import { ExpectedTurnFailure } from "../voice/voice-clip";
 import { MAX_TURN_FAILURES, productionDeps } from "./call-deps";
 import { autoLanguageNeedsTranscription } from "./call-language-preference";
+import { ringsWithoutCallKit } from "./call-mode";
 import type { CallCue } from "./call-sounds";
 
 export type CallPhase = "listening" | "thinking" | "speaking";
@@ -441,8 +442,10 @@ function startLivePipe(): void {
   const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
   // Deferred so tests and unsupported platforms never load the native module.
   void import("../../modules/rakazo-live-audio/src/LiveAudioModule").then(({ startLiveAudio }) => {
+    // CallKit owns the session during a system call. Ringing in the app leaves that to the
+    // pipe, which configures playAndRecord itself; nothing else would.
     const pipe = startLiveAudio(
-      { url, headers: api.headers, ownsAudioSession: false },
+      { url, headers: api.headers, ownsAudioSession: ringsWithoutCallKit() },
       (frame: LiveAudioFrame) => {
         if (frame.kind === "ready") set({ phase: "listening", caption: "" });
         if (frame.kind === "inputTranscript") set({ heard: frame.text });

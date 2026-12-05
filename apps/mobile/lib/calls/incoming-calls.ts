@@ -24,11 +24,16 @@ import {
 } from "../api/session";
 import { registerCallPushToken } from "../notifications/push";
 import { autoLanguageNeedsTranscription, loadCallAutoLanguage } from "./call-language-preference";
+import { loadCallMode, ringsWithoutCallKit } from "./call-mode";
 import { endCall, getSnapshot, startCall, subscribe as subscribeCall } from "./call-session";
 
 type Ringing = NonNullable<ReturnType<typeof ringingCall>>;
+/**
+ * True while the system ring is the one the caller hears. The in-app screen rings its own
+ * tone, so it must not be suppressed as a second ring.
+ */
 export function usesNativeIncomingCallRingtone() {
-  return Platform.OS === "ios" && native !== null;
+  return Platform.OS === "ios" && native !== null && !ringsWithoutCallKit();
 }
 export type { IncomingBotCall } from "@rakazo/contracts";
 
@@ -129,6 +134,8 @@ function update(
 }
 
 function reportNativeCall(call: IncomingBotCall) {
+  // Ringing in the app replaces the system ring, so CallKit is not told about this call.
+  if (ringsWithoutCallKit()) return;
   void native?.reportIncomingCall({
     callId: call.incomingCall.callId,
     botId: call.id,
@@ -379,8 +386,14 @@ async function drainNative() {
       ).catch(() => undefined);
     }
   } finally {
-    // Start storage and network bookkeeping only after pending answers finish.
-    if (state.token && running && generation === currentSessionGeneration())
+    // Start storage and network bookkeeping only after pending answers finish. A free-signed
+    // build has no VoIP token to register, and ringing in the app does not use one.
+    if (
+      state.token &&
+      !ringsWithoutCallKit() &&
+      running &&
+      generation === currentSessionGeneration()
+    )
       void registerCallPushToken({ voipToken: state.token }).catch(() => undefined);
   }
   for (const ring of state.ringing ?? []) {
@@ -466,6 +479,8 @@ export function startIncomingCalls() {
   streamSnapshot = new Promise((resolve) => {
     snapshotArrived = resolve;
   });
+  // The ring path depends on this choice, so the first ring must not arrive before it is read.
+  void loadCallMode();
   let started = false;
   void Notifications.setNotificationCategoryAsync?.("incoming-call", [
     {
@@ -480,6 +495,9 @@ export function startIncomingCalls() {
     void captureApiRequestContext(null)
       .then(async (context) => {
         // SecureStore may still be locked after a cold PushKit launch. Retry on foreground.
+        // The ring path and the push registration both read the calling mode, so it is read
+        // before either can act on this snapshot.
+        await loadCallMode();
         if (
           !context.headers.authorization ||
           !running ||

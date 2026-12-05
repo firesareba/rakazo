@@ -23,6 +23,7 @@ export function createVoiceStyles() {
     },
     rowCopy: { flex: 1 },
     cardTitle: { color: native.label, fontSize: 16 },
+    rowDetail: { color: native.tertiaryLabel, fontSize: 13, marginTop: 2 },
     fieldLabel: { color: native.label, marginTop: 16 },
     input: {
       marginTop: 8,
