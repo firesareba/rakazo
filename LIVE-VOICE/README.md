@@ -52,15 +52,24 @@ What is NOT yet done: the real duplex call on a device/deploy with a tool-backed
 review with web sources from the past four months, and the 5-layer audit + owner approval +
 single upstream PR. Android parity is out of scope for now.
 
-Current test state: 143 tests green in `apps/api/src/calls/`, 578 in the adapters tools and
-voice suites, conformance + factory suites green. Typecheck clean except 2 pre-existing errors
-in `packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` that also fail on
-upstream `main` (do not "fix" them; they are not ours). Two failures in
+Current test state: 143 tests green in `apps/api/src/calls/`, 152 in the Gemini Live suite,
+578+ in the adapters tools and voice suites, conformance + factory suites green. Typecheck clean
+except 2 pre-existing errors in
+`packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` that also fail on
+upstream `main` (do not "fix" them; they are not ours). Three failures in
 `packages/adapters/src/runs/assembly/run-runtime.test.ts` predate this branch and are not ours.
+
+**Wire conformance was verified against the current Live API reference (September–December 2026)
+and two defects were found and fixed that no unit test could have caught:** the transcript
+fields are `inputTranscription`/`outputTranscription` (not `-Transcript`), and transcription must
+be enabled in the setup frame at all. Everything else in the adapter — the setup tool shape,
+top-level `toolCall.functionCalls`, `args` as an object, `toolResponse.functionResponses`
+matched by `id`, `interrupted` as the barge-in signal, base64 `inlineData` at 24 kHz out and
+`realtimeInput.audio` at 16 kHz in, `audioStreamEnd`, and `goAway` — matches.
 
 Deployed image: `ghcr.io/elie222/rakazo/app:gemini-live-mobile1` on the owner's VPS (see
 `OPERATIONS.md` for the exact build/deploy loop). Phase 5 is built as
-`gemini-live-mobile2`/`gemini-live-mobile3` locally and not yet deployed.
+`gemini-live-mobile2`/`gemini-live-mobile3` locally and `gemini-live-mobile4` is deploying.
 
 ## Document map
 
