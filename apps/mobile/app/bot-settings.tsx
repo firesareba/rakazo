@@ -125,6 +125,47 @@ function BotSettings() {
   const savedVoiceId = useRef<string | undefined>(undefined);
   const voiceChoice = useRef(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  // The bot's own call voice: the hosted connection's voices, chosen per agent. Empty is the
+  // Space default, which is what a bot with no choice of its own should show.
+  const [hostVoiceId, setHostVoiceId] = useState<string | undefined>();
+  const savedHostVoiceId = useRef<string | undefined>(undefined);
+  const hostVoicesQuery = useScreenQuery(rpcQuery("voice/voices", {}));
+  const hostVoices = hostVoicesQuery.data ?? [];
+  const hostVoiceChoices: MenuPickerChoice[] = [
+    { key: "", label: t`Default` },
+    ...hostVoices.map((voice) => ({ key: voice.id, label: voice.label })),
+  ];
+  const hostVoiceLabel = hostVoices.find((voice) => voice.id === hostVoiceId)?.label ?? t`Default`;
+
+  const savingHostVoice = useSave({
+    save: async (input: { voiceId: string | null; previous?: string | null }, send) => {
+      const reads = botReadsIn(botId);
+      reads.patch({ voiceId: input.voiceId });
+      await send("bots/update", { botId, voiceId: input.voiceId });
+    },
+    onSaved: (_saved, input) => {
+      savedHostVoiceId.current = input.voiceId ?? undefined;
+      setHostVoiceId(input.voiceId ?? undefined);
+    },
+    onFailed: (failure, input) => {
+      savedHostVoiceId.current = input.previous ?? undefined;
+      setHostVoiceId(input.previous ?? undefined);
+      setError(errorText(failure, t`Could not save that voice`));
+    },
+  });
+
+  const chooseHostVoice = useCallback(
+    (key: string) => {
+      const next = key || null;
+      if (next === (savedHostVoiceId.current ?? null)) return;
+      // Optimistic, like every other picker on this screen: the row shows the choice at once,
+      // and a failure puts back what was saved.
+      const previous = savedHostVoiceId.current;
+      setHostVoiceId(key || undefined);
+      savingHostVoice.run({ voiceId: next, previous });
+    },
+    [savingHostVoice.run],
+  );
 
   const saveFailed = (failure: Error) => setError(errorText(failure, t`Could not save bot`));
   const nameSetting = useBotSetting(botId, "name", bot?.name ?? "", {
@@ -171,6 +212,9 @@ function BotSettings() {
     follow(setModelKey, botModelKey);
     follow<string>(setThinkingLevel, (from) => from.thinkingLevel ?? "");
     follow(setAutoSpeak, (from) => from.autoSpeak);
+    follow<string | undefined>(setHostVoiceId, (from) => from.voiceId ?? undefined);
+    if (savedHostVoiceId.current === undefined)
+      savedHostVoiceId.current = next.voiceId ?? undefined;
     setChanged(
       (current) =>
         (current?.botId === next.id ? current : null) ?? {
@@ -462,6 +506,39 @@ function BotSettings() {
     voiceRowContent
   );
 
+  // The voice the bot takes calls with, chosen per agent. Without one the bot speaks with
+  // the Space's voice connection default.
+  const hostVoiceRow = (
+    <SettingsRow
+      accessible
+      accessibilityLabel={t`Call voice`}
+      accessibilityRole="button"
+      accessibilityValue={{ text: hostVoiceLabel }}
+      title={t`Call voice`}
+      value={hostVoiceLabel}
+      trailing={
+        <NativeSymbol
+          android="chevron-expand"
+          color={native.tertiaryLabel}
+          ios="chevron.up.chevron.down"
+          size={13}
+        />
+      }
+    />
+  );
+  const hostVoiceControl = hostVoiceChoices.length ? (
+    <MenuPickerMenu
+      choices={hostVoiceChoices}
+      label={t`Call voice`}
+      onChange={(key) => chooseHostVoice(key)}
+      value={hostVoiceId ?? ""}
+    >
+      <View>{hostVoiceRow}</View>
+    </MenuPickerMenu>
+  ) : (
+    hostVoiceRow
+  );
+
   return (
     <>
       <Stack.Screen options={glassHeaderOptions(t`Chat settings`)} />
@@ -604,6 +681,7 @@ function BotSettings() {
                   />
                 ) : null}
                 {deviceVoiceEnabled ? voiceRow : null}
+                {hostVoiceChoices.length > 1 ? hostVoiceControl : null}
               </SettingsGroup>
             ) : null}
             {changed?.dailyCheckIns ||
