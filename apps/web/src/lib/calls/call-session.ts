@@ -174,11 +174,13 @@ export function startCall(call: {
   autoLanguage?: boolean;
   /** The bot called and the user picked up: no ringing, and the bot speaks first. */
   answered?: { callId: string; opening: string };
+  /** The caller dialled: the server opened the call's session, and nothing rings. */
+  opened?: { callId: string };
 }): void {
   if (leaving) return;
   endCall();
   prepareCallAudio();
-  callId = call.answered?.callId ?? newClientId();
+  callId = call.answered?.callId ?? call.opened?.callId ?? newClientId();
   transcribe = call.transcribe;
   autoLanguage = call.autoLanguage ?? callAutoLanguage.get();
   spokenMemory.clear();
