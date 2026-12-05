@@ -240,6 +240,7 @@ export const conversationTools: ConnectorTool[] = [
         },
         data: {
           type: "array",
+          items: { type: "object" },
           description: "Rows as objects, shared by marks without their own data.",
         },
         data_path: {

@@ -71,7 +71,11 @@ function searchHistoryTool(myChats: boolean): ConnectorTool {
         },
         {
           type: "object",
-          properties: { kinds: { type: "array" }, query: false, queries: false },
+          properties: {
+            kinds: { type: "array", items: { type: "string" } },
+            query: false,
+            queries: false,
+          },
           required: ["kinds"],
         },
       ],
