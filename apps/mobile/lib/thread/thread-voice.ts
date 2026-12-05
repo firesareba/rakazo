@@ -266,6 +266,10 @@ export function useThreadVoiceCall({
       // not move its turns, speech or hang-up to another Space.
       const requestContext: ApiRequestContext = await captureApiRequestContext(spaceId);
       if (!stillHere()) return;
+      // The server owns the call: it opens the live session and declares the bot's tools to it,
+      // so the pipe this call starts joins a session that already exists.
+      const opened = await rpc("threads/startCall", { botId: targetBotId }, { requestContext });
+      if (!stillHere()) return;
       const startedCallId = startCall({
         botId: targetBotId,
         botName,
@@ -275,6 +279,7 @@ export function useThreadVoiceCall({
         autoLanguage,
         greeting: greet ? callGreeting(botName, callerName, switchedHere) : undefined,
         session: setupSession,
+        answered: { callId: opened.callId },
         requestContext,
         switchBot: (text) => {
           const target = findSwitchTarget(text, mentionBotsRef.current);

@@ -138,6 +138,8 @@ export type LiveSessionStart =
 /**
  * Opens the call's live session from the answering user's voice connection. An existing
  * session for the call is reused: a second answering surface must not open a second one.
+ * Anything that stops the session, including a missing voice connection, refuses the call
+ * in words the caller can act on rather than failing the request that asked for it.
  */
 export async function openLiveForCall(
   deps: LiveCallDeps,
@@ -157,6 +159,30 @@ export async function openLiveForCall(
   if (existing && !existing.closed) {
     return { ok: true, provider: existing.provider, voiceId: existing.voiceId };
   }
+  try {
+    return await openLiveSession(deps, actor, input);
+  } catch (error) {
+    if (error instanceof NoVoiceConfigured) return { ok: false, refusal: error.message };
+    return {
+      ok: false,
+      refusal:
+        error instanceof Error ? error.message : "The voice session could not start. Try again.",
+    };
+  }
+}
+
+async function openLiveSession(
+  deps: LiveCallDeps,
+  actor: Actor,
+  input: {
+    callId: string;
+    botId?: string;
+    voiceId?: string;
+    sink?: LiveTranscriptSink;
+    threadId?: string;
+    runTools?: LiveToolRuntime;
+  },
+): Promise<LiveSessionStart> {
   const target = await resolveVoiceTarget(deps, actor, {
     botId: input.botId,
     voiceId: input.voiceId,
@@ -181,28 +207,17 @@ export async function openLiveForCall(
     );
   }
   const controller = new AbortController();
-  let session: LiveVoiceSession;
-  try {
-    session = await openLive(
-      {
-        apiKey: target.apiKey,
-        voiceId: target.voiceId,
-        model: target.cred.speechModel || undefined,
-        systemInstruction: input.botId
-          ? await botInstructions(deps, actor, input.botId)
-          : undefined,
-        tools: tools?.declarations,
-        signal: controller.signal,
-      },
-      voiceContext(actor, controller.signal),
-    );
-  } catch (error) {
-    if (error instanceof NoVoiceConfigured) return { ok: false, refusal: error.message };
-    return {
-      ok: false,
-      refusal: error instanceof Error ? error.message : "The voice session could not start.",
-    };
-  }
+  const session = await openLive(
+    {
+      apiKey: target.apiKey,
+      voiceId: target.voiceId,
+      model: target.cred.speechModel || undefined,
+      systemInstruction: input.botId ? await botInstructions(deps, actor, input.botId) : undefined,
+      tools: tools?.declarations,
+      signal: controller.signal,
+    },
+    voiceContext(actor, controller.signal),
+  );
   const entry: LiveCallSession = {
     callId: input.callId,
     session,

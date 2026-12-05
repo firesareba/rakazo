@@ -621,6 +621,14 @@ describe("threads.answerCall and threads.declineCall", () => {
     });
   });
 
+  it("refuses a call it cannot open a live voice session for", async () => {
+    const { call } = fixture();
+    const response = await call("startCall", { callId: "call-1" });
+    // The user pressed Call: with no live session to join, the reason is all the caller gets.
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ json: { message: expect.any(String) } });
+  });
+
   it("refuses to answer a call that is no longer ringing", async () => {
     const { call } = fixture("missed");
     const response = await call("answerCall", {});

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import { createAdapterContext, runJobKey } from "@rakazo/adapter-kit";
 import {
@@ -470,6 +471,32 @@ export function threadsRoutes(ctx: RouterContext) {
           }
         }
         return { ok: true as const };
+      }),
+      // The user called the bot, so nothing rings: the session is opened here and the client
+      // joins it like it joins a call it answered. The bot's own path (the call_user tool)
+      // still rings from a run turn; this is the call started from the other side.
+      startCall: callsEnabled.threads.startCall.handler(async ({ context, input }) => {
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        if (target.kind !== "bot") throw new IsolationError();
+        const callId = randomUUID();
+        const started = await openLiveForCall(deps, context.actor, {
+          callId,
+          botId: target.botId,
+          threadId: target.threadId,
+          runTools: deps.runTools,
+          sink: liveTranscriptSink(
+            deps,
+            {
+              spaceId: context.actor.spaceId,
+              threadId: target.threadId,
+              botId: target.botId,
+              userId: context.actor.userId,
+            },
+            callId,
+          ),
+        });
+        if (!started.ok) throw new ORPCError("BAD_REQUEST", { message: started.refusal });
+        return { callId, live: true };
       }),
       answerCall: callsEnabled.threads.answerCall.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);

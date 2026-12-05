@@ -164,6 +164,10 @@ export const threadsRpc = {
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
+    /** The user called the bot: returns the call to join, with its live session already open. */
+    startCall: oc
+      .input(botId.safeExtend({}))
+      .output(z.object({ callId: z.string(), live: z.boolean() })),
     /** The user picked up the bot's call: returns what the bot opens with. */
     answerCall: oc
       .input(

@@ -46,7 +46,9 @@ vi.mock("../api/api", () => ({
     headers: { "x-rakazo-space-id": "space-riley" },
     sessionGeneration: currentSessionGeneration(),
   })),
-  rpc: vi.fn(async () => {
+  // Signed out, every request fails but the one that opens the call's live session.
+  rpc: vi.fn(async (proc: string) => {
+    if (proc === "threads/startCall") return { callId: "call-1", live: true };
     throw new Error("Unauthorized");
   }),
   selectedSpaceId: () => "space-riley",
@@ -96,7 +98,10 @@ describe("useThreadVoiceCall hand-over", () => {
 
   async function flush() {
     await act(async () => {
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      // A call now waits on the server's session before it starts, which is several
+      // promises deep, so the flush runs past the microtasks that queued it.
+      for (let i = 0; i < 40; i++) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
 
@@ -107,6 +112,12 @@ describe("useThreadVoiceCall hand-over", () => {
     vi.mocked(Alert.alert).mockClear();
     vi.mocked(takeShortcutVoiceChat).mockReset().mockReturnValue(false);
     vi.mocked(loadCallGreetingEnabled).mockReset().mockResolvedValue(true);
+    // A test that answers one call differently leaves the mock behind; every call starts
+    // from the signed-out default again.
+    vi.mocked(rpc).mockImplementation(async (proc: string) => {
+      if (proc === "threads/startCall") return { callId: "call-1", live: true };
+      throw new Error("Unauthorized");
+    });
     await saveSessionToken("fake-token-a");
     root = createRoot(document.createElement("div"));
   });
@@ -153,6 +164,43 @@ describe("useThreadVoiceCall hand-over", () => {
     );
   });
 
+  it("joins the live session the server opened for the call", async () => {
+    render("riley");
+    await act(async () => {
+      await startVoiceCall?.();
+    });
+    // The pipe attaches to the server's session, so the call carries its id.
+    expect(rpc).toHaveBeenCalledWith(
+      "threads/startCall",
+      { botId: "riley" },
+      expect.objectContaining({
+        requestContext: expect.objectContaining({
+          headers: expect.objectContaining({ "x-rakazo-space-id": "space-riley" }),
+        }),
+      }),
+    );
+    expect(startCall).toHaveBeenCalledWith(
+      expect.objectContaining({ botId: "riley", answered: { callId: "call-1" } }),
+    );
+  });
+
+  it("does not join a call the server refused to open", async () => {
+    vi.mocked(rpc).mockImplementation(async (proc: string) => {
+      if (proc === "threads/startCall")
+        throw new Error("This voice provider does not hold live voice sessions.");
+      throw new Error("Unauthorized");
+    });
+    render("riley");
+    await act(async () => {
+      await startVoiceCall?.();
+    });
+    expect(startCall).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledWith(
+      "Could not start the call",
+      "This voice provider does not hold live voice sessions.",
+    );
+  });
+
   it("shows why a call could not start instead of opening Voice settings", async () => {
     vi.mocked(loadDeviceVoiceEnabled).mockResolvedValueOnce(false);
     render("riley");
@@ -175,7 +223,6 @@ describe("useThreadVoiceCall hand-over", () => {
     await act(async () => {
       await startVoiceCall?.();
     });
-    vi.mocked(rpc).mockReset().mockRejectedValue(new Error("Unauthorized"));
     expect(router.push).toHaveBeenCalledWith({
       pathname: "/voice",
       params: { spaceId: "space-riley" },
