@@ -26,7 +26,8 @@ vi.mock("../../../components/billing/SubscriptionGate", () => ({
 import { dictation } from "../../../lib/calls/dictation";
 import { replaceComposerDraft } from "../../../lib/composer/composer-draft";
 import { createPageSession, PagesProvider } from "../../../lib/pages/pages";
-import { Composer, LARGE_PASTE_THRESHOLD } from "./composer";
+import { LARGE_PASTE_THRESHOLD } from "./composer";
+import { Composer } from "./composer-dock";
 import { FileDropZoneContext } from "./use-composer-file-drop";
 
 let root: Root | null = null;

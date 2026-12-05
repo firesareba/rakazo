@@ -69,8 +69,6 @@ import { useComposerFileDrop } from "./use-composer-file-drop";
 import { useComposerLayout } from "./use-composer-layout";
 import { useComposerTriggers } from "./use-composer-triggers";
 
-export { Composer } from "./composer-dock";
-
 const noDockState = { node: null, page: null };
 const noDock = { subscribe: () => () => {}, get: () => noDockState };
 
