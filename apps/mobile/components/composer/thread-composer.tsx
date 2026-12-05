@@ -456,6 +456,19 @@ export function ThreadComposer({
   // Each control keeps the 44-point tap target iOS asks for around its 32-point circle.
   const pillHitSlop = (44 - composerPillStyle.width) / 2;
 
+  /**
+   * Calling is the most important thing this composer does, so it says what it is: a glyph
+   * alone reads as a decoration, and it disappeared whenever the box had text.
+   */
+  const callPillStyle = {
+    height: composerPillStyle.height,
+    borderRadius: composerPillStyle.borderRadius,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  } as const;
+
   // One line of text with its padding, as measured while the box is empty. The pills and attach
   // button centre on it: the bar can grow past 44 (font scale, Android text metrics), and a fixed
   // bottom margin would leave them high.
@@ -931,7 +944,7 @@ export function ThreadComposer({
                   </View>
                 </Pressable>
               )}
-              {!canSend && botId && !onCall ? (
+              {botId && !onCall ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t`Call`}
@@ -941,7 +954,7 @@ export function ThreadComposer({
                 >
                   <GlassSurface
                     tint={tokens.primary}
-                    style={composerPillStyle}
+                    style={callPillStyle}
                     fallbackStyle={{ backgroundColor: tokens.primary }}
                   >
                     <NativeSymbol
@@ -950,11 +963,19 @@ export function ThreadComposer({
                       size={15}
                       color={tokens.primaryForeground}
                     />
+                    <Text
+                      style={{
+                        color: tokens.primaryForeground,
+                        fontSize: 14,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {t`Call`}
+                    </Text>
                   </GlassSurface>
                 </Pressable>
-              ) : (
-                sendButton
-              )}
+              ) : null}
+              {canSend ? sendButton : null}
             </TrailingControls>
           )}
         </View>

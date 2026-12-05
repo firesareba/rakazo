@@ -1463,6 +1463,23 @@ describe("thread composer isolation", () => {
     expect(props.startVoiceCall).toHaveBeenCalledOnce();
   });
 
+  it("keeps Call beside Send while a draft is written", () => {
+    type("hello");
+    // Both controls stay: a draft replaces the call control with send, leaving no way to
+    // start a call without first clearing what you typed.
+    expect(callButton()).not.toBeNull();
+    expect(sendButton()).not.toBeNull();
+    press("Call");
+    expect(props.startVoiceCall).toHaveBeenCalledOnce();
+    press("Send");
+    expect(props.send).toHaveBeenCalledOnce();
+  });
+
+  it("offers no call control on a chat that is already on one", () => {
+    render({ onCall: true });
+    expect(callButton()).toBeNull();
+  });
+
   it("adds dictated words after the draft, and drops them once the draft is edited", () => {
     type("Remind me");
     press("Dictate");
@@ -1475,6 +1492,9 @@ describe("thread composer isolation", () => {
     expect(container.querySelector("input")!.value).toBe("Remind me to buy milk!");
   });
 
+  function callButton() {
+    return container.querySelector<HTMLButtonElement>('button[aria-label="Call"]');
+  }
   function sendButton() {
     return container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
   }
