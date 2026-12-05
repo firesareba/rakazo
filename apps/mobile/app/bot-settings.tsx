@@ -681,8 +681,12 @@ function BotSettings() {
                   />
                 ) : null}
                 {deviceVoiceEnabled ? voiceRow : null}
-                {hostVoiceChoices.length > 1 ? hostVoiceControl : null}
               </SettingsGroup>
+            ) : null}
+            {/* The call voice stands on its own: it is the voice connection's, not the device's,
+                so a bot with no read-aloud preference still has one. */}
+            {hostVoiceChoices.length > 1 ? (
+              <SettingsGroup label={t`Call voice`}>{hostVoiceControl}</SettingsGroup>
             ) : null}
             {changed?.dailyCheckIns ||
             changed?.crossSpaceCommunication ||
