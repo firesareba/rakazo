@@ -58,6 +58,19 @@ describe("mobile voice call entry", () => {
     },
   );
 
+  it("dials a live provider in automatic mode even where it has no separate transcription", async () => {
+    // A live session hears the caller itself, so it needs no STT request to detect language.
+    const fakes = deps({
+      deviceVoice: false,
+      dictation: false,
+      status: { ready: true, transcribe: false, live: true },
+    });
+    await expect(resolveVoiceCallPlan({ ...fakes, autoLanguage: true })).resolves.toEqual({
+      kind: "provider",
+      transcribe: true,
+    });
+  });
+
   it("reports missing speech recognition instead of opening provider setup", async () => {
     const fakes = deps({
       deviceVoice: true,

@@ -1,5 +1,10 @@
 import { displayName } from "@rakazo/core";
-export type VoiceCallStatus = { ready: boolean; transcribe: boolean };
+export type VoiceCallStatus = {
+  ready: boolean;
+  transcribe: boolean;
+  /** A provider that holds live sessions transcribes the caller's speech on the session. */
+  live?: boolean;
+};
 
 export type VoiceCallPlan =
   | { kind: "device"; transcribe: boolean }
@@ -38,22 +43,24 @@ export async function resolveVoiceCallPlan(
   }
 
   const status = await deps.loadVoiceStatus();
-  if (autoLanguage && !status.transcribe) return { kind: "dictation" };
+  // A live session hears the caller itself, so it needs no separate transcription.
+  const transcribe = status.transcribe || status.live === true;
+  if (autoLanguage && !transcribe) return { kind: "dictation" };
   if (deviceVoiceEnabled && autoLanguage) {
-    return { kind: "device", transcribe: status.transcribe };
+    return { kind: "device", transcribe };
   }
   if (!status.ready && !(purpose === "dictation" && status.transcribe)) {
     return deviceVoiceEnabled ? { kind: "dictation" } : { kind: "settings" };
   }
 
-  if (!status.transcribe) {
+  if (!transcribe) {
     const canDictate = deviceVoiceEnabled
       ? deviceDictationAvailable
       : await deps.dictationAvailable();
     if (!canDictate) return { kind: "dictation" };
   }
 
-  return { kind: "provider", transcribe: status.transcribe };
+  return { kind: "provider", transcribe };
 }
 
 /** True only when the provider is ready to transcribe. Any other outcome is false. */

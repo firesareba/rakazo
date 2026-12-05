@@ -75,6 +75,12 @@ export const VoiceStatusSchema = z.object({
   configured: z.boolean(),
   ready: z.boolean(),
   transcribe: z.boolean(),
+  /**
+   * True when the provider holds a live voice session. A live session transcribes the
+   * caller's speech on the session itself, so a call works even where `transcribe` (a
+   * separate transcription request) is false.
+   */
+  live: z.boolean(),
   provider: z.string().nullable(),
   voiceId: z.string(),
 });

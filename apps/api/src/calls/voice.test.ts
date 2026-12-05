@@ -33,8 +33,18 @@ describe("toVoiceStatus", () => {
       configured: true,
       ready: false,
       transcribe: true,
+      live: false,
       provider: "elevenlabs",
       voiceId: "",
+    });
+  });
+
+  it("says a live provider can take a call even where it has no separate transcription", () => {
+    // A live session hears the caller itself, so a call does not need an STT request.
+    expect(toVoiceStatus({ provider: "gemini-live", voiceId: "voice-1" })).toMatchObject({
+      ready: true,
+      transcribe: false,
+      live: true,
     });
   });
 
@@ -48,6 +58,7 @@ describe("toVoiceStatus", () => {
       configured: false,
       ready: false,
       transcribe: false,
+      live: false,
       provider: null,
       voiceId: "",
     });

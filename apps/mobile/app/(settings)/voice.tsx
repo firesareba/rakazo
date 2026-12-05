@@ -499,10 +499,13 @@ export default function VoiceSettings() {
         current.some((entry) => entry.provider === connected.provider)
           ? current.map((entry) => (entry.provider === connected.provider ? connected : entry))
           : [...current, connected];
+      // The server knows what this provider can do, so the screen reads it back rather
+      // than guessing from the catalog entry it picked.
       const savedStatus: VoiceStatus = {
         configured: true,
         ready: Boolean(connected.voiceId),
         transcribe: Boolean(selected.transcribe),
+        live: false,
         provider: connected.provider,
         voiceId: connected.voiceId ?? "",
       };
