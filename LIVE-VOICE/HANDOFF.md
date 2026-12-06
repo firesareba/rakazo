@@ -137,3 +137,18 @@ Two candidate fixes, both unverified:
 
 Everything else in the feature is done: server call flow, composer Call buttons on
 mobile and web, CallKit-free ringing toggle, checks and tests green.
+
+## 2026-12-05 root cause found: the simulator has no input device
+
+Final crash: `'Input HW format and tap format format not matching'` at
+`LiveAudioSession.swift:75`, `engine.connect(engine.inputNode, to: upMixer, format:)`,
+and the aggregate device reports `"channels-in" = 0`. This simulator exposes **no
+microphone**, so no code can configure a capture format against it. The three
+"crashes" this session were each a real improvement, and each hit the same wall
+one step earlier: the converter in the tap, the tap format, then the connect.
+
+So: nothing is wrong with the audio graph code as written, and nothing can be
+verified for duplex audio on this simulator. To verify, use a physical iPhone
+(free provisioning is enough: a dialled call takes the CallKit-free path this
+branch built, with the app owning its own audio session), or give the simulator
+a working input route first.
