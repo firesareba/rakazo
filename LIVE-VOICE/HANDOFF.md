@@ -70,3 +70,30 @@ Then implement, in this order:
 
 ## 7. Known good state to return to
 If anything is broken irrecoverably: the branch is fully pushed; `LIVE-VOICE/` holds the architecture, mobile plan, testing matrix, operations, and PR gate docs that this handoff references. The deployed server image `gemini-live-mobile1` on the VPS is the last known-good container. Xcode builds from the Mac were green at commit `1e58fe9fb` (call wiring) plus the unverified adapter work above.
+## 2026-12-05 session state
+
+Deployed image: `gemini-live-mobile8` (health ok). Branch `gemini-live-voice` at `e8b2a72f5`.
+
+Done and verified on the device:
+- "Ring without CallKit" row in Settings -> Voice (screenshots 07/08).
+- Server: `threads/startCall` opens the live session for a caller-initiated call and
+  returns in ~375 ms (was 15 s). Mobile and web composers join that session.
+- Live provider gate fixed: `voice/status` now reports `live`, so a provider that holds
+  live sessions no longer trips "Calls need transcription".
+- `pnpm checks` green; web 2965, api calls 396, mobile calls 267, adapters tools 453 pass.
+
+Not working yet (next step):
+- The phone's Call pill reaches the server but no call card appears on screen, and no
+  alert is shown. Suspect an early silent return after the RPC in
+  `apps/mobile/lib/thread/thread-voice.ts` (`stillHere()`, or `startCall` returning
+  falsy). Reproduce with a fresh app launch, then instrument `startVoiceCall`.
+- Group calls are not started: `live-session.ts` keys one session per callId, the pipe
+  wire carries no speaker identity, and `callRequestRefusal` still refuses group chats.
+
+Fixed on the way (each was a real defect found by this session):
+- Two tool declarations declared an array parameter with no `items`, which made Gemini
+  Live reject the whole call setup with code 1007. Description-only arrays now name their
+  item type.
+- A live session whose setup never confirmed was handed back as a usable session; it now
+  fails the open and logs the socket's close code and reason.
+- Six files were over the 1,000-line limit and the web composer tests were failing.
