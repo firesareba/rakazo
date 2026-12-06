@@ -220,6 +220,7 @@ export type ClientOperation =
   | "mobile.share"
   | "voice.microphone"
   | "voice.turn"
+  | "voice.live_pipe"
   | "rpc.transport"
   | "desktop.startup"
   | "desktop.update"

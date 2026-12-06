@@ -132,6 +132,10 @@ const expoAudioMock = vi.hoisted(() => () => ({
   },
   setAudioModeAsync: async (mode: unknown) => audio.setAudioMode(mode),
 }));
+vi.mock("../../modules/rakazo-live-audio/src/LiveAudioModule", () => ({
+  startLiveAudio: vi.fn(() => ({ remove: vi.fn() })),
+  stopLiveAudio: vi.fn(async () => undefined),
+}));
 vi.mock("expo-audio", () => expoAudioMock());
 vi.mock("../api/api", () => ({
   applyMobileThreadEvent: vi.fn(),

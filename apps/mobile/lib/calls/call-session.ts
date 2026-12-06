@@ -152,6 +152,8 @@ let micOpen = false;
 let livePipe: { remove(): void } | undefined;
 /** The API context the pipe connects with, captured when the call starts. */
 let liveApi: ApiRequestContext | undefined;
+/** Whether this call's pipe configures the phone's audio session; CallKit may own it. */
+let pipeOwnsAudioSession = true;
 /** True from ringing until the start cue ends: nothing may open the microphone before the greeting. */
 let opening = false;
 let guardTimer: ReturnType<typeof setTimeout> | null = null;
@@ -231,6 +233,7 @@ export function startCall(
   autoLanguage = call.autoLanguage === true;
   deps = { ...ownDeps(call.requestContext, autoLanguage), ...overrides };
   liveApi = call.requestContext;
+  pipeOwnsAudioSession = ownsCallAudioSession(call);
   switchBot = call.switchBot;
   callRunId = null;
   canTranscribe = call.transcribe ?? !autoLanguage;
@@ -438,6 +441,16 @@ async function listen(caption = ""): Promise<void> {
 
 /** Attaches this call to its live voice session: mic frames up, spoken audio back, all
  * native, with the call-side turn loop suppressed while the pipe carries the audio. */
+/**
+ * Who configures the phone's audio session for this call. CallKit does it while the system
+ * owns a call, which is a call the user answered from the system ring. A call the user
+ * dialled, or one rung in the app, has no such owner, so the pipe configures the session
+ * itself; without this nothing does, and the call runs silent.
+ */
+function ownsCallAudioSession(call: { answered?: { callId: string } }): boolean {
+  return ringsWithoutCallKit() || !call.answered;
+}
+
 function startLivePipe(): void {
   if (livePipe || !liveApi) {
     if (liveApi) void listen();
@@ -445,28 +458,44 @@ function startLivePipe(): void {
   }
   const api = liveApi;
   const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
-  // Deferred so tests and unsupported platforms never load the native module.
-  void import("../../modules/rakazo-live-audio/src/LiveAudioModule").then(({ startLiveAudio }) => {
-    // CallKit owns the session during a system call. Ringing in the app leaves that to the
-    // pipe, which configures playAndRecord itself; nothing else would.
-    const pipe = startLiveAudio(
-      { url, headers: api.headers, ownsAudioSession: ringsWithoutCallKit() },
-      (frame: LiveAudioFrame) => {
-        if (frame.kind === "ready") set({ phase: "listening", caption: "" });
-        if (frame.kind === "inputTranscript") set({ heard: frame.text });
-        if (frame.kind === "error") {
-          livePipe?.remove();
-          livePipe = undefined;
-          void listen();
-        }
-      },
-      () => {
-        livePipe = undefined;
+  // Deferred so tests and unsupported platforms never load the native module; a failure
+  // leaves the call on its turn loop rather than an unhandled rejection.
+  void import("../../modules/rakazo-live-audio/src/LiveAudioModule")
+    // Without the native module the call keeps its turn loop: a platform that cannot run
+    // the pipe is not an error worth reporting.
+    .catch(() => {
+      void listen();
+      return undefined;
+    })
+    .then((module) => {
+      if (!module) return;
+      let pipe: { remove(): void } | undefined;
+      try {
+        pipe = module.startLiveAudio(
+          { url, headers: api.headers, ownsAudioSession: pipeOwnsAudioSession },
+          (frame: LiveAudioFrame) => {
+            if (frame.kind === "ready") set({ phase: "listening", caption: "" });
+            if (frame.kind === "inputTranscript") set({ heard: frame.text });
+            if (frame.kind === "error") {
+              livePipe?.remove();
+              livePipe = undefined;
+              void listen();
+            }
+          },
+          () => {
+            livePipe = undefined;
+            void listen();
+          },
+        );
+      } catch (error) {
+        // A native start failure is a real fault: without it the call would run silent with
+        // nothing said about why, so it is reported and the call falls back to its turn loop.
+        reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
         void listen();
-      },
-    );
-    livePipe = pipe;
-  });
+        return;
+      }
+      if (pipe) livePipe = pipe;
+    });
 }
 
 /** Opens one microphone session, unless one is already running or the call is muted. */
