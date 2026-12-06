@@ -18,7 +18,7 @@ public class RakazoLiveAudioModule: Module {
     /// CoreAudio calls that can block, and a synchronous bridge call that blocks takes the
     /// process down with the audio server rather than throwing.
     AsyncFunction("start") { (url: String, headers: [String: String], ownsAudioSession: Bool, promise: Promise) in
-      guard self.session == nil {
+      guard self.session == nil else {
         promise.resolve("already-starting")
         return
       }

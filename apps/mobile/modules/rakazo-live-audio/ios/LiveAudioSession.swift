@@ -31,7 +31,6 @@ final class LiveAudioSession: NSObject {
   private var socket: URLSessionWebSocketTask?
   private var engine = AVAudioEngine()
   private var player = AVAudioPlayerNode()
-  private var sendConverter: AVAudioConverter?
   private var recvConverter: AVAudioConverter?
   private var upCarry = Data()
   private var nextSampleTime: Int64?
@@ -57,15 +56,11 @@ final class LiveAudioSession: NSObject {
       try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
       try AVAudioSession.sharedInstance().setActive(true)
     }
-    let upFormat = AVAudioFormat(
-      commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
-    )!
     let downFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
     )!
     let inputFormat = engine.inputNode.outputFormat(forBus: 0)
     let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-    sendConverter = AVAudioConverter(from: inputFormat, to: upFormat)
     recvConverter = AVAudioConverter(from: downFormat, to: outputFormat)
     engine.attach(player)
 
@@ -80,7 +75,7 @@ final class LiveAudioSession: NSObject {
     readLoop()
 
     playing = true
-    configureCapture(withInputFormat: inputFormat)
+    configureCapture()
     engine.prepare()
     try engine.start()
   }
@@ -105,26 +100,24 @@ final class LiveAudioSession: NSObject {
 
   // MARK: Capture up
 
-  private func configureCapture(withInputFormat inputFormat: AVAudioFormat) {
-    engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
-      guard let self, self.playing, let converted = self.toUpBytes(buffer) else { return }
-      self.upCarry.append(converted)
+  /**
+   * Taps the microphone at the format the pipe sends, so the audio engine converts on the
+   * render thread instead of this tap running a converter: converting inside the tap
+   * raises a fatal exception on a real-time thread.
+   */
+  private func configureCapture() {
+    let upFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
+    )!
+    engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: upFormat) { [weak self] buffer, _ in
+      guard let self, self.playing else { return }
+      self.upCarry.append(self.bytes(of: buffer))
       while self.upCarry.count >= Self.upChunkFrames * 2 {
         let chunk = self.upCarry.prefix(Self.upChunkFrames * 2)
         self.upCarry.removeFirst(Self.upChunkFrames * 2)
         self.socket?.send(.data(Data(chunk))) { _ in }
       }
     }
-  }
-
-  /// Any hardware capture format to 16 kHz mono PCM16 bytes.
-  private func toUpBytes(_ buffer: AVAudioPCMBuffer) -> Data? {
-    guard let converter = sendConverter else { return nil }
-    let ratio = converter.outputFormat.sampleRate / buffer.format.sampleRate
-    let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 1)
-    guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else { return nil }
-    guard convert(buffer, into: out, using: converter) else { return nil }
-    return bytes(of: out)
   }
 
   // MARK: Playback down
