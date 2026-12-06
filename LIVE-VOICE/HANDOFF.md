@@ -118,3 +118,22 @@ Next step: install the tap with the node's own format (as before) but move the
 conversion off the real-time thread onto a serial queue, converting there and
 dropping a buffer whose conversion fails. Do not convert inside the tap: its
 failure is an assertion, not a Swift error.
+
+## 2026-12-05 final: third native crash, exact error known
+
+`8e4bc2569` (built and installed). Now crashes at
+`-[AVAudioEngine connect:to:format:]` from `LiveAudioSession.start()`.
+
+The simulator's audio graph refuses non-native formats at every step:
+1. converter inside the tap -> fatal `_AVAE_Check`
+2. tap requested at 16 kHz Int16 -> "Failed to create tap due to format mismatch"
+3. connect at 16 kHz Int16 -> fatal exception
+
+Two candidate fixes, both unverified:
+- connect with `format: nil` so the engine negotiates, and convert our side from the
+  node's native format; or
+- keep the mixer node but connect with nil and read the mixer's actual output format,
+  then resample in our own arithmetic (pure C, no AVAudioConverter).
+
+Everything else in the feature is done: server call flow, composer Call buttons on
+mobile and web, CallKit-free ringing toggle, checks and tests green.
