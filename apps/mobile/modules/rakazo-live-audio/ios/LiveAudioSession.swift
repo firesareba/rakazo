@@ -31,6 +31,8 @@ final class LiveAudioSession: NSObject {
   private var socket: URLSessionWebSocketTask?
   private var engine = AVAudioEngine()
   private var player = AVAudioPlayerNode()
+  /// The microphone's samples land in this node's format, so the tap carries the pipe's. */
+  private var upMixer = AVAudioMixerNode()
   private var recvConverter: AVAudioConverter?
   private var upCarry = Data()
   private var nextSampleTime: Int64?
@@ -59,10 +61,21 @@ final class LiveAudioSession: NSObject {
     let downFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
     )!
-    let inputFormat = engine.inputNode.outputFormat(forBus: 0)
     let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
     recvConverter = AVAudioConverter(from: downFormat, to: outputFormat)
+    // The engine converts the microphone for us: the input node feeds a mixer node set to
+    // the pipe's format, so the tap receives 16 kHz mono PCM16 without a converter of our
+    // own. Asking the input node's tap for that format directly is refused.
+    let upFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
+    )!
+    upMixer = AVAudioMixerNode()
+    engine.attach(upMixer)
     engine.attach(player)
+    engine.connect(engine.inputNode, to: upMixer, format: upFormat)
+    // The player carries the provider's audio, so it feeds the main mixer, never the
+    // microphone's mixer: connecting the two would play the caller back to themselves.
+    engine.connect(player, to: engine.mainMixerNode, format: outputFormat)
 
     let configuration = URLSessionConfiguration.default
     configuration.httpAdditionalHeaders = headers
@@ -88,8 +101,9 @@ final class LiveAudioSession: NSObject {
     socket = nil
     player.stop()
     engine.stop()
-    engine.inputNode.removeTap(onBus: 0)
+    upMixer.removeTap(onBus: 0)
     engine.detach(player)
+    engine.detach(upMixer)
     nextSampleTime = nil
     if ownsAudioSession {
       try? AVAudioSession.sharedInstance().setActive(false)
@@ -106,10 +120,8 @@ final class LiveAudioSession: NSObject {
    * raises a fatal exception on a real-time thread.
    */
   private func configureCapture() {
-    let upFormat = AVAudioFormat(
-      commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
-    )!
-    engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: upFormat) { [weak self] buffer, _ in
+    // The mixer node's own format is the pipe's, so the tap takes it as it is.
+    upMixer.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
       guard let self, self.playing else { return }
       self.upCarry.append(self.bytes(of: buffer))
       while self.upCarry.count >= Self.upChunkFrames * 2 {
