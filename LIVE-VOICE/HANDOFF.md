@@ -97,3 +97,24 @@ Fixed on the way (each was a real defect found by this session):
 - A live session whose setup never confirmed was handed back as a usable session; it now
   fails the open and logs the socket's close code and reason.
 - Six files were over the 1,000-line limit and the web composer tests were failing.
+
+## 2026-12-05 late session: native audio path
+
+Deployed: `gemini-live-mobile10` (server) + rebuilt app binary (installed on the
+simulator). Branch at `4b92d62bb`.
+
+Server side is done and proven: `threads/startCall` opens the live session in
+~340 ms and it confirms its setup. The mobile call UI mounts ("Voice chat" bar
+with a duration readout). What fails is the native audio path, twice, each time
+a hard crash on an unhandled Objective-C exception:
+
+1. `AVAudioConverter.convertToBuffer:fromBuffer:error:` raised from inside the
+   microphone tap (`LiveAudioSession.toUpBytes`). Fixed in `4b92d62bb` by asking
+   the engine to deliver 16 kHz mono PCM16 to the tap, so the up path is a memcpy.
+2. That fix then crashed at `installTapOnBus:bufferSize:format:error:` — the
+   16 kHz interleaved tap format is not accepted for the input node here.
+
+Next step: install the tap with the node's own format (as before) but move the
+conversion off the real-time thread onto a serial queue, converting there and
+dropping a buffer whose conversion fails. Do not convert inside the tap: its
+failure is an assertion, not a Swift error.
