@@ -469,9 +469,8 @@ function startLivePipe(): void {
     })
     .then((module) => {
       if (!module) return;
-      let pipe: { remove(): void } | undefined;
-      try {
-        pipe = module.startLiveAudio(
+      void module
+        .startLiveAudio(
           { url, headers: api.headers, ownsAudioSession: pipeOwnsAudioSession },
           (frame: LiveAudioFrame) => {
             if (frame.kind === "ready") set({ phase: "listening", caption: "" });
@@ -486,15 +485,16 @@ function startLivePipe(): void {
             livePipe = undefined;
             void listen();
           },
-        );
-      } catch (error) {
-        // A native start failure is a real fault: without it the call would run silent with
-        // nothing said about why, so it is reported and the call falls back to its turn loop.
-        reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
-        void listen();
-        return;
-      }
-      if (pipe) livePipe = pipe;
+        )
+        .then((pipe) => {
+          if (pipe) livePipe = pipe;
+        })
+        .catch((error: unknown) => {
+          // A native start failure is a real fault: without it the call would run silent with
+          // nothing said about why, so it is reported and the call falls back to its turn loop.
+          reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
+          void listen();
+        });
     });
 }
 

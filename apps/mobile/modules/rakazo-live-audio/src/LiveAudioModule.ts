@@ -40,11 +40,15 @@ export interface LiveAudioStart {
   ownsAudioSession?: boolean;
 }
 
-export function startLiveAudio(
+/**
+ * Starts the pipe. The native side runs off the JavaScript thread, so this resolves when
+ * the session is up; it rejects only when the native module itself cannot be reached.
+ */
+export async function startLiveAudio(
   start: LiveAudioStart,
   onFrame: (frame: LiveAudioFrame) => void,
   onClosed: (reason: string) => void,
-): { remove(): void } | undefined {
+): Promise<{ remove(): void } | undefined> {
   const nativeModule = liveAudioNative();
   if (!nativeModule) return undefined;
   const frameSub = nativeModule.addListener("onFrame", (event: unknown) => {
@@ -53,19 +57,24 @@ export function startLiveAudio(
   const closeSub = nativeModule.addListener("onClosed", (event: { reason?: string }) => {
     onClosed(event.reason ?? "");
   });
-  const result = nativeModule.start(start.url, start.headers ?? {}, start.ownsAudioSession ?? false);
-  if (result !== "ok" && result !== "already-starting") {
+  const remove = () => {
     frameSub.remove();
     closeSub.remove();
+  };
+  let result: string | null;
+  try {
+    result = await nativeModule.start(start.url, start.headers ?? {}, start.ownsAudioSession ?? false);
+  } catch {
+    remove();
     onFrame({ kind: "error", message: "The live voice session could not start." });
     return undefined;
   }
-  return {
-    remove() {
-      frameSub.remove();
-      closeSub.remove();
-    },
-  };
+  if (result !== "ok" && result !== "already-starting") {
+    remove();
+    onFrame({ kind: "error", message: "The live voice session could not start." });
+    return undefined;
+  }
+  return { remove };
 }
 
 export function stopLiveAudio(): void {
@@ -73,7 +82,11 @@ export function stopLiveAudio(): void {
 }
 
 interface RakazoLiveAudioNative {
-  start(url: string, headers: Record<string, string>, ownsAudioSession: boolean): string | null;
+  start(
+    url: string,
+    headers: Record<string, string>,
+    ownsAudioSession: boolean,
+  ): Promise<string | null>;
   stop(): void;
   addListener(name: string, listener: (event: never) => void): { remove(): void };
 }

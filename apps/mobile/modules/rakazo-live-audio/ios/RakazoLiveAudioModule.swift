@@ -13,12 +13,19 @@ public class RakazoLiveAudioModule: Module {
     /// Joins the call's live session: url is wss(s)://…/api/voice/live?callId=…,
     /// headers carry the app's server auth. When ownsAudioSession is false the caller is
     /// inside a CallKit call and the system session stays untouched.
-    Function("start") { (url: String, headers: [String: String], ownsAudioSession: Bool) in
-      guard self.session == nil else { return "already-starting" }
-      let parsed = URL(string: url)
-      guard let parsed else {
+    ///
+    /// Async on purpose: configuring the audio session and starting the engine are
+    /// CoreAudio calls that can block, and a synchronous bridge call that blocks takes the
+    /// process down with the audio server rather than throwing.
+    AsyncFunction("start") { (url: String, headers: [String: String], ownsAudioSession: Bool, promise: Promise) in
+      guard self.session == nil {
+        promise.resolve("already-starting")
+        return
+      }
+      guard let parsed = URL(string: url) else {
         self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice address is invalid."])
-        return "invalid"
+        promise.resolve("invalid")
+        return
       }
       let session = LiveAudioSession(url: parsed, headers: headers, ownsAudioSession: ownsAudioSession)
       session.onFrame = { [weak self, weak session] frame in
@@ -36,11 +43,11 @@ public class RakazoLiveAudioModule: Module {
       do {
         try session.start()
         self.session = session
-        return "ok"
+        promise.resolve("ok")
       } catch {
         session.onFrame = nil
         self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice session could not start."])
-        return "error"
+        promise.resolve("error")
       }
     }
 
