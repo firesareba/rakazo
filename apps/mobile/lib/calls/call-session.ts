@@ -33,7 +33,7 @@ import type { VoiceClip } from "../voice/voice-clip";
 import { ExpectedTurnFailure } from "../voice/voice-clip";
 import { MAX_TURN_FAILURES, productionDeps } from "./call-deps";
 import { autoLanguageNeedsTranscription } from "./call-language-preference";
-import { ringsWithoutCallKit } from "./call-mode";
+import { ownsCallAudioSession } from "./call-mode";
 import type { CallCue } from "./call-sounds";
 
 export type CallPhase = "listening" | "thinking" | "speaking";
@@ -449,16 +449,6 @@ async function listen(caption = ""): Promise<void> {
 
 /** Attaches this call to its live voice session: mic frames up, spoken audio back, all
  * native, with the call-side turn loop suppressed while the pipe carries the audio. */
-/**
- * Who configures the phone's audio session for this call. CallKit does it while the system
- * owns a call, which is a call the user answered from the system ring. A call the user
- * dialled, or one rung in the app, has no such owner, so the pipe configures the session
- * itself; without this nothing does, and the call runs silent.
- */
-function ownsCallAudioSession(call: { answered?: { callId: string } }): boolean {
-  return ringsWithoutCallKit() || !call.answered;
-}
-
 function startLivePipe(): void {
   if (livePipe || !liveApi) {
     if (liveApi) void listen();

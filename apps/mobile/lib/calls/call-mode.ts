@@ -25,6 +25,16 @@ export function ringsWithoutCallKit(): boolean {
   return inAppRinging;
 }
 
+/**
+ * Who configures the phone's audio session for this call. CallKit does it while the system
+ * owns a call, which is a call the user answered from the system ring. A call the user
+ * dialled, or one rung in the app, has no such owner, so the pipe configures the session
+ * itself; without this nothing does, and the call runs silent.
+ */
+export function ownsCallAudioSession(call: { answered?: { callId: string } }): boolean {
+  return ringsWithoutCallKit() || !call.answered;
+}
+
 export function subscribeCallMode(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
