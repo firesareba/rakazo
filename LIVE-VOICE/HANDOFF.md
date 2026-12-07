@@ -152,3 +152,35 @@ verified for duplex audio on this simulator. To verify, use a physical iPhone
 (free provisioning is enough: a dialled call takes the CallKit-free path this
 branch built, with the app owning its own audio session), or give the simulator
 a working input route first.
+
+## 2026-12-07: group calls implemented server-side; audio pipe diagnosed
+
+Deployed: `gemini-live-mobile11` (group-aware sessions, meeting fan-out, call-order
+schema). `mobile12` (attachment logging) building at time of writing.
+
+Implemented and tested:
+- `ChatGroupMember.callRank` (1 = highest, unique per group) + `callRole`, backfilled
+  by join order; validated 1..n no gaps on save; mobile group settings has a Call order
+  section (rank + role per member, move up/down).
+- `threads/startCall` accepts a group: opens one live session per member in call order,
+  each with a meeting instruction (own rank/role, the others', the caller's name).
+- Registry keyed by (callId, botId); closing one session leaves the rest of the call up.
+- Meeting fan-out: caller's mic audio to every session; each finished turn forwarded to
+  the other sessions attributed (`[Forge, Head of engineering]: ...`, `[Caller]: ...`);
+  caller turns claimed once so five bots do not persist five copies.
+- Mobile: group Call pill dials the group; per-bot player nodes; web player timelines
+  per bot. Web group entry point not yet wired (header button is bot-only).
+
+Audio findings, in order:
+1. Converter in the tap -> fatal assertion on the realtime thread.
+2. Tap forced to 16 kHz Int16 -> "Failed to create tap due to format mismatch".
+3. Connect forced to 16 kHz Int16 -> fatal exception.
+4. With voice processing on and hardware format taken as-is: no crash, call bar mounts,
+   but the provider session idles out (no mic audio arrives). Device log showed the
+   engine stopping ~60 ms after start and a WebSocket DNS (-1003) failure to the
+   *.ts.net host. Native diagnostics (capture format, first conversion failure, real
+   thrown error) and a server attachment log were added to settle which step fails;
+   verification on that build is the next action.
+
+Storage, 2026-12-07: local free ~13 GB after deleting Xcode DerivedData (kept
+/tmp/rk-dd); VPS free ~21 GB after pruning old app images and builder cache.
