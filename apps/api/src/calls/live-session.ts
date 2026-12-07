@@ -10,6 +10,8 @@ import {
   isUniqueViolation,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
+import type { MeetingContext } from "./live-meeting.prompt.js";
+import { liveMeetingInstruction } from "./live-meeting.prompt.js";
 import type { VoiceDeps } from "./voice.js";
 import { resolveVoiceTarget, voiceContext, voiceProviderFor } from "./voice.js";
 
@@ -153,6 +155,8 @@ export async function openLiveForCall(
     threadId?: string;
     /** The tool runtime, when this deployment can run a call's tools. */
     runTools?: LiveToolRuntime;
+    /** The room this call is in, when it has more than one participant. */
+    meeting?: MeetingContext;
   },
 ): Promise<LiveSessionStart> {
   const existing = sessions.get(input.callId);
@@ -181,6 +185,7 @@ async function openLiveSession(
     sink?: LiveTranscriptSink;
     threadId?: string;
     runTools?: LiveToolRuntime;
+    meeting?: MeetingContext;
   },
 ): Promise<LiveSessionStart> {
   const target = await resolveVoiceTarget(deps, actor, {
@@ -261,6 +266,22 @@ async function declaredTools(
 }
 
 /** The bot's instructions, which the session speaks with for the whole call. */
+/**
+ * A session's instructions: the bot's own brief, and then the room it is speaking in. The
+ * meeting part comes last because it is what changes between calls, while the bot's own
+ * brief is stable.
+ */
+async function liveSystemInstruction(
+  deps: VoiceDeps & { prisma: PrismaClient },
+  actor: Pick<Actor, "spaceId">,
+  input: { botId?: string; meeting?: MeetingContext },
+): Promise<string | undefined> {
+  const own = input.botId ? await botInstructions(deps, actor, input.botId) : undefined;
+  const meeting = input.meeting ? `\n\n${liveMeetingInstruction(input.meeting)}` : "";
+  if (!own && !meeting) return undefined;
+  return `${own ?? ""}${meeting}`;
+}
+
 async function botInstructions(
   deps: VoiceDeps & { prisma: PrismaClient },
   actor: Pick<Actor, "spaceId">,
