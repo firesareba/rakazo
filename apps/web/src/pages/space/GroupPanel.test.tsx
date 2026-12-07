@@ -62,8 +62,14 @@ const group: Group = {
   sectionId: null,
   archivedAt: null,
   members: [
-    { botId: "bot-1", name: "Researcher", color: "blue" },
-    { botId: "bot-2", name: "Writer", color: "green" },
+    {
+      botId: "bot-1",
+      name: "Researcher",
+      color: "blue",
+      callRank: 1,
+      callRole: "Head of research",
+    },
+    { botId: "bot-2", name: "Writer", color: "green", callRank: 2, callRole: "" },
   ],
   threadId: "thread-1",
   preview: "",

@@ -592,9 +592,12 @@ export function threadsRoutes(ctx: RouterContext) {
       }),
       endCall: callsEnabled.threads.endCall.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
-        if (target.kind !== "bot") throw new IsolationError();
-        await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId);
-        const { botId, threadId } = target;
+        // The marker and its follow-up run belong to the participant who leads the call:
+        // the bot itself one-to-one, the highest-ranked member in a group.
+        const botId = target.kind === "bot" ? target.botId : inCallOrder(target.members)[0]?.botId;
+        if (!botId) throw new IsolationError();
+        await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, botId);
+        const { threadId } = target;
         closeLiveForCall(input.callId);
         // The bot's own call: its card keeps how long the user stayed on.
         await settleCallRequest(deps, {

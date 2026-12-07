@@ -34,8 +34,8 @@ vi.mock("../../../lib/thread/scroll/thread-edges", () => ({ threadEdgeOptions: (
 vi.mock("../../../lib/api/user-error", () => ({ errorText: String }));
 
 const members = [
-  { botId: "bot-2", name: "Scout", color: "#3B82F6::shape_1" },
-  { botId: "bot-1", name: "Chief", color: "#F97316::shape_0" },
+  { botId: "bot-2", name: "Scout", color: "#3B82F6::shape_1", callRank: 2, callRole: "" },
+  { botId: "bot-1", name: "Chief", color: "#F97316::shape_0", callRank: 1, callRole: "Lead" },
 ];
 const space = {
   id: "space-1",

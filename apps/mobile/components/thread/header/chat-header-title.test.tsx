@@ -76,7 +76,13 @@ const inbox = (bots: unknown[], groups: unknown[] = []) =>
   [
     { id: "space-1", name: "Personal", isDefault: true, hasContent: true, bots, groups },
   ] as unknown as InboxSpace[];
-const member = (botId: string) => ({ botId, name: botId, color: "#2A92FE::shape_2" });
+const member = (botId: string) => ({
+  botId,
+  name: botId,
+  color: "#2A92FE::shape_2",
+  callRank: 1,
+  callRole: "",
+});
 
 let root: Root;
 let container: HTMLDivElement;

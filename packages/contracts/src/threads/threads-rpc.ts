@@ -148,7 +148,7 @@ export const threadsRpc = {
     endCall: oc
       // ":" separates the call id from the nonce suffix, so it can never appear inside one.
       .input(
-        botId.safeExtend({
+        threadTarget.safeExtend({
           callId: z
             .string()
             .min(1)
