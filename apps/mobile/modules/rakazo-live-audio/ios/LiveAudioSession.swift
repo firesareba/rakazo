@@ -228,24 +228,55 @@ final class LiveAudioSession: NSObject {
     }
   }
 
-  /// The tap's samples as one block per channel, in the buffer's own layout.
+  /**
+   * The tap's samples as one block per channel, packed. The stride is measured in
+   * samples, not bytes: a contiguous channel is frameLength * sampleSize bytes, and a
+   * channel sharing one interleaved chunk is gathered sample by sample.
+   */
   private func channelData(of buffer: AVAudioPCMBuffer) -> [Data] {
-    let stride = buffer.stride
-    let count = Int(buffer.frameLength) * stride
-    guard count > 0 else { return [] }
+    let frames = Int(buffer.frameLength)
+    guard frames > 0 else { return [] }
     switch buffer.format.commonFormat {
     case .pcmFormatFloat32:
       guard let channels = buffer.floatChannelData else { return [] }
-      return (0..<Int(buffer.format.channelCount)).map { index in
-        Data(bytes: UnsafeRawPointer(channels[index]), count: count)
-      }
+      return channelBlocks(
+        channels: (0..<Int(buffer.format.channelCount)).map { UnsafeRawPointer(channels[$0]) },
+        stride: buffer.stride,
+        sampleSize: MemoryLayout<Float32>.size,
+        frames: frames
+      )
     case .pcmFormatInt16:
       guard let channels = buffer.int16ChannelData else { return [] }
-      return (0..<Int(buffer.format.channelCount)).map { index in
-        Data(bytes: UnsafeRawPointer(channels[index]), count: count)
-      }
+      return channelBlocks(
+        channels: (0..<Int(buffer.format.channelCount)).map { UnsafeRawPointer(channels[$0]) },
+        stride: buffer.stride,
+        sampleSize: MemoryLayout<Int16>.size,
+        frames: frames
+      )
     default:
       return []
+    }
+  }
+
+  private func channelBlocks(
+    channels: [UnsafeRawPointer], stride: Int, sampleSize: Int, frames: Int
+  ) -> [Data] {
+    channels.map { base in
+      if stride == 1 {
+        return Data(bytes: base, count: frames * sampleSize)
+      }
+      var block = Data(count: frames * sampleSize)
+      block.withUnsafeMutableBytes { destination in
+        guard let destinationBase = destination.baseAddress else { return }
+        for frame in 0..<frames {
+          memcpy(
+            destinationBase.advanced(by: frame * sampleSize),
+            base.advanced(by: frame * stride * sampleSize),
+            sampleSize
+          )
+        }
+      }
+      return block
     }
   }
 
@@ -262,14 +293,34 @@ final class LiveAudioSession: NSObject {
         frameCapacity: max(frameLength, scaled) + 1024
       )
     else { return }
-    fill(source, with: channels)
-    do {
-      try converter.convert(to: destination, from: source)
-    } catch {
+    fill(source, with: channels, frameLength: frameLength)
+    // The simple convert(to:from:) refuses sample-rate conversion outright (-50), so the
+    // input-block form is used: this chunk once, then no data now, because the tap keeps
+    // supplying the stream chunk by chunk and the converter holds frames between calls.
+    var supplied = false
+    var conversionError: NSError?
+    let status = converter.convert(to: destination, error: &conversionError) { _, outStatus in
+      if supplied {
+        outStatus.pointee = .noDataNow
+        return nil
+      }
+      supplied = true
+      outStatus.pointee = .haveData
+      return source
+    }
+    guard status != .error, conversionError == nil else {
       // A buffer that cannot be converted is dropped: the call keeps streaming what can.
       if !loggedConversionFailure {
         loggedConversionFailure = true
-        NSLog("[LiveAudio] microphone conversion failed: %@", String(describing: error))
+        NSLog(
+          "[LiveAudio] microphone conversion failed: status %ld, error %@, input %@, output %@, source frames %u, destination capacity %u",
+          Int64(status.rawValue),
+          String(describing: conversionError),
+          inputFormat.debugDescription,
+          converter.outputFormat.debugDescription,
+          source.frameLength,
+          destination.frameCapacity
+        )
       }
       return
     }
@@ -281,31 +332,49 @@ final class LiveAudioSession: NSObject {
     }
   }
 
-  private func fill(_ buffer: AVAudioPCMBuffer, with channels: [Data]) {
-    guard buffer.format.commonFormat == .pcmFormatFloat32,
-      let destination = buffer.floatChannelData
-    else {
-      guard let destination = buffer.int16ChannelData else { return }
-      for (index, block) in channels.enumerated() where index < Int(buffer.format.channelCount) {
-        block.withUnsafeBytes { destination[index].update(from: $0.baseAddress, count: $0.count) }
-      }
-      buffer.frameLength = AVAudioFrameCount(blockLength(of: channels, stride: buffer.stride))
+  private func fill(_ buffer: AVAudioPCMBuffer, with channels: [Data], frameLength: AVAudioFrameCount) {
+    let pointers: [UnsafeMutableRawPointer]
+    let sampleSize: Int
+    if buffer.format.commonFormat == .pcmFormatFloat32, let floatChannels = buffer.floatChannelData {
+      pointers = (0..<Int(buffer.format.channelCount)).map { UnsafeMutableRawPointer(floatChannels[$0]) }
+      sampleSize = MemoryLayout<Float32>.size
+    } else if let int16Channels = buffer.int16ChannelData {
+      pointers = (0..<Int(buffer.format.channelCount)).map { UnsafeMutableRawPointer(int16Channels[$0]) }
+      sampleSize = MemoryLayout<Int16>.size
+    } else {
       return
     }
-    for (index, block) in channels.enumerated() where index < Int(buffer.format.channelCount) {
-      block.withUnsafeBytes { destination[index].update(from: $0.baseAddress, count: $0.count) }
+    for (index, block) in channels.enumerated() where index < pointers.count {
+      copy(block, to: pointers[index], stride: buffer.stride, sampleSize: sampleSize)
     }
-    buffer.frameLength = AVAudioFrameCount(blockLength(of: channels, stride: buffer.stride))
+    buffer.frameLength = frameLength
   }
 
-  private func blockLength(of channels: [Data], stride: Int) -> Int {
-    guard stride > 0, let first = channels.first else { return 0 }
-    return first.count / stride
+  private func copy(_ block: Data, to channel: UnsafeMutableRawPointer, stride: Int, sampleSize: Int) {
+    if stride == 1 {
+      block.withUnsafeBytes { _ = memcpy(channel, $0.baseAddress, $0.count) }
+      return
+    }
+    block.withUnsafeBytes { source in
+      guard let sourceBase = source.baseAddress else { return }
+      for frame in 0..<(block.count / sampleSize) {
+        memcpy(
+          channel.advanced(by: frame * stride * sampleSize),
+          sourceBase.advanced(by: frame * sampleSize),
+          sampleSize
+        )
+      }
+    }
   }
 
   private func pcm16Bytes(of buffer: AVAudioPCMBuffer) -> Data {
     guard let channel = buffer.int16ChannelData?[0] else { return Data() }
-    return Data(bytes: channel, count: Int(buffer.frameLength) * buffer.stride)
+    return channelBlocks(
+      channels: [UnsafeRawPointer(channel)],
+      stride: buffer.stride,
+      sampleSize: MemoryLayout<Int16>.size,
+      frames: Int(buffer.frameLength)
+    ).first ?? Data()
   }
 
   // MARK: Playback down
@@ -396,16 +465,3 @@ final class LiveAudioSession: NSObject {
   }
 }
 
-private extension UnsafeMutablePointer where Pointee == Float32 {
-  func update(from source: UnsafeRawPointer?, count: Int) {
-    guard let source else { return }
-    memcpy(self, source, count)
-  }
-}
-
-private extension UnsafeMutablePointer where Pointee == Int16 {
-  func update(from source: UnsafeRawPointer?, count: Int) {
-    guard let source else { return }
-    memcpy(self, source, count)
-  }
-}
