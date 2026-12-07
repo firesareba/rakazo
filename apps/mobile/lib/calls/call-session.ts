@@ -154,6 +154,8 @@ let recognitionFailures = 0;
 let micOpen = false;
 /** The native live duplex pipe while a call has one; null once the fallback resumes. */
 let livePipe: { remove(): void } | undefined;
+/** The pipe is starting: the fallback microphone stays shut until it answers either way. */
+let livePipeStarting = false;
 /** The API context the pipe connects with, captured when the call starts. */
 let liveApi: ApiRequestContext | undefined;
 /** Whether this call's pipe configures the phone's audio session; CallKit may own it. */
@@ -314,6 +316,7 @@ async function stopLiveAudioPipe(): Promise<void> {
 export function endCall(): void {
   livePipe?.remove();
   livePipe = undefined;
+  livePipeStarting = false;
   // Deferred so tests and unsupported platforms never load the native module; the pipe
   // dies with the call even if this ever failed to load.
   void bestEffort("stop the live audio pipe", stopLiveAudioPipe());
@@ -450,20 +453,27 @@ async function listen(caption = ""): Promise<void> {
 /** Attaches this call to its live voice session: mic frames up, spoken audio back, all
  * native, with the call-side turn loop suppressed while the pipe carries the audio. */
 function startLivePipe(): void {
+  if (livePipeStarting) return;
   if (livePipe || !liveApi) {
     if (liveApi) void listen();
     return;
   }
   if (!state) return;
   const api = liveApi;
+  const pipeCallId = callId;
   const botIds = state.participants?.map((participant) => participant.botId) ?? [state.botId];
   const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
+  // From here until the pipe answers, the fallback microphone stays shut: the native
+  // start reconfigures the audio session, and the turn loop opening its own recorder
+  // underneath it breaks the pipe's graph.
+  livePipeStarting = true;
   // Deferred so tests and unsupported platforms never load the native module; a failure
   // leaves the call on its turn loop rather than an unhandled rejection.
   void import("../../modules/rakazo-live-audio/src/LiveAudioModule")
     // Without the native module the call keeps its turn loop: a platform that cannot run
     // the pipe is not an error worth reporting.
     .catch(() => {
+      livePipeStarting = false;
       void listen();
       return undefined;
     })
@@ -481,6 +491,7 @@ function startLivePipe(): void {
             if (frame.kind === "ready") set({ phase: "listening", caption: "" });
             if (frame.kind === "inputTranscript") set({ heard: frame.text });
             if (frame.kind === "error") {
+              livePipeStarting = false;
               reportMobileError(new Error(frame.message), "voice.live_pipe", {
                 source: "call-live-pipe",
               });
@@ -490,16 +501,25 @@ function startLivePipe(): void {
             }
           },
           () => {
+            livePipeStarting = false;
             livePipe = undefined;
             void listen();
           },
         )
         .then((pipe) => {
-          if (pipe) livePipe = pipe;
+          livePipeStarting = false;
+          if (pipe && callId === pipeCallId && state) {
+            livePipe = pipe;
+          } else if (pipe) {
+            pipe.remove();
+          } else if (callId === pipeCallId) {
+            void listen();
+          }
         })
         .catch((error: unknown) => {
           // A native start failure is a real fault: without it the call would run silent with
           // nothing said about why, so it is reported and the call falls back to its turn loop.
+          livePipeStarting = false;
           reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
           void listen();
         });
@@ -508,8 +528,10 @@ function startLivePipe(): void {
 
 /** Opens one microphone session, unless one is already running or the call is muted. */
 async function openMic(): Promise<void> {
-  // The live pipe carries the audio: the turn loop's recorder would double it.
-  if (livePipe) return;
+  // The live pipe carries the audio: the turn loop's recorder would double it. While the
+  // pipe is still starting it owns that decision: opening the fallback microphone would
+  // reconfigure the audio session underneath it.
+  if (livePipe || livePipeStarting) return;
   if (state?.phase !== "listening" || micOpen || state.muted) return;
   // A code is typed on screen: the call must not hear or transcribe it. Until the thread's
   // first snapshot arrives, the call cannot tell, so it waits for that too.

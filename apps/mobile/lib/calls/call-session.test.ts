@@ -14,6 +14,7 @@ import { hapticImpact, hapticSuccess } from "../native/haptics";
 
 vi.mock("../native/haptics", () => ({ hapticImpact: vi.fn(), hapticSuccess: vi.fn() }));
 
+import { startLiveAudio } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import { rpc } from "../api/api";
 import { subscribeThread } from "../api/api-live";
 import type { MobileMessage, MobileSnapshot } from "../api/mobile-types";
@@ -133,7 +134,9 @@ const expoAudioMock = vi.hoisted(() => () => ({
   setAudioModeAsync: async (mode: unknown) => audio.setAudioMode(mode),
 }));
 vi.mock("../../modules/rakazo-live-audio/src/LiveAudioModule", () => ({
-  startLiveAudio: vi.fn(async () => ({ remove: vi.fn() })),
+  // No live pipe on this device: the call stays on its turn loop. A test that needs the
+  // starting window overrides this once.
+  startLiveAudio: vi.fn(async () => undefined),
   stopLiveAudio: vi.fn(async () => undefined),
 }));
 vi.mock("expo-audio", () => expoAudioMock());
@@ -290,6 +293,38 @@ describe("mobile call session", () => {
     opening.resolve();
     await flush();
     expect(hapticSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the microphone shut while the live pipe starts, then falls back when it errors", async () => {
+    const starting = deferred<{ remove(): void } | undefined>();
+    let failPipe: (() => void) | undefined;
+    vi.mocked(startLiveAudio).mockImplementationOnce((_start, onFrame) => {
+      failPipe = () =>
+        onFrame({ kind: "error", message: "The live voice session could not start." });
+      return starting.promise;
+    });
+    const fake = fakes({ onDevice: true });
+    startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        greeting: "Hello Riley.",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    await flush();
+    expect(fake.spoken).toEqual(["Hello Riley."]);
+    fake.speeches[0]?.resolve();
+    // Past the echo guard the call is listening, but the pipe is still starting.
+    await vi.waitFor(() => expect(getSnapshot()?.phase).toBe("listening"));
+    // The fallback recorder must not open over the starting pipe.
+    expect(fake.signals).toHaveLength(0);
+    failPipe?.();
+    starting.resolve(undefined);
+    await flush();
+    // The error cleared the way: the turn loop's dictation opens instead.
+    expect(fake.signals).toHaveLength(1);
   });
 
   it("does not confirm a connection when the remote farewell starts during its opening cue", async () => {

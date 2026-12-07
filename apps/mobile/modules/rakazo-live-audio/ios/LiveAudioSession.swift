@@ -143,13 +143,20 @@ final class LiveAudioSession: NSObject {
     self.session = session
     let socket = session.webSocketTask(with: url)
     self.socket = socket
+    NSLog("[LiveAudio] connecting socket %@%@", url.host ?? "?", url.path)
     socket.resume()
     readLoop()
 
     playing = true
     configureCapture(inputFormat: capturedFormat)
     engine.prepare()
-    try engine.start()
+    do {
+      try engine.start()
+    } catch {
+      NSLog("[LiveAudio] engine start failed: %@", String(describing: error))
+      throw error
+    }
+    NSLog("[LiveAudio] engine running")
   }
 
   /**
@@ -463,7 +470,8 @@ final class LiveAudioSession: NSObject {
     socket?.receive { [weak self] message in
       guard let self else { return }
       switch message {
-      case .failure:
+      case .failure(let error):
+        NSLog("[LiveAudio] socket failed: %@", String(describing: error))
         self.onFrame?(.error("The voice connection failed."))
         self.stop()
       case .success(.data(let data)):
