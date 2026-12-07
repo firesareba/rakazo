@@ -175,15 +175,17 @@ final class LiveAudioSession: NSObject {
 
   /**
    * The playback graph, with an input format negotiated. The node can report 0 Hz until
-   * the audio route exists, and a running engine whose graph never pulls on the input
-   * node does not open the input hardware either, so a formatless node is routed through
-   * a silent mixer into the output graph for a moment, then unwired. Each attempt builds
-   * a fresh engine, because a graph prepared around a 0 Hz format keeps it.
+   * the audio route exists, and an engine created before it does keeps reporting 0 Hz
+   * even once the route is up, so attempts build a fresh engine each time over a few
+   * seconds, briefly running each one: a started engine is what makes the session
+   * finish bringing the route up. Routing the input node into the graph instead cannot
+   * initialise the output chain at 0 Hz.
    */
   private func buildGraph(downFormat: AVAudioFormat) throws -> (
     engine: AVAudioEngine, players: [String: AVAudioPlayerNode], inputFormat: AVAudioFormat
   ) {
-    for attempt in 0..<3 {
+    let session = AVAudioSession.sharedInstance()
+    for attempt in 0..<20 {
       let candidate = AVAudioEngine()
       var candidatePlayers: [String: AVAudioPlayerNode] = [:]
       for botId in (botIds.isEmpty ? [""] : botIds) {
@@ -193,19 +195,20 @@ final class LiveAudioSession: NSObject {
         candidatePlayers[botId] = player
       }
       var format = candidate.inputNode.outputFormat(forBus: 0)
-      NSLog("[LiveAudio] input format attempt %d: %@", attempt, format.debugDescription)
+      let inputs = session.currentRoute.inputs.map { $0.portName }.joined(separator: ",")
+      NSLog(
+        "[LiveAudio] input format attempt %d: %@, route inputs [%@]",
+        attempt,
+        format.debugDescription,
+        inputs
+      )
       if isValidFormat(format) {
         return (candidate, candidatePlayers, format)
       }
-      let monitor = AVAudioMixerNode()
-      monitor.outputVolume = 0
-      candidate.attach(monitor)
-      candidate.connect(candidate.inputNode, to: monitor, format: nil)
-      candidate.connect(monitor, to: candidate.mainMixerNode, format: nil)
       do {
         candidate.prepare()
         try candidate.start()
-        format = waitForInputFormat(candidate, polls: 75)
+        format = waitForInputFormat(candidate, polls: 15)
         candidate.stop()
       } catch {
         NSLog(
@@ -213,15 +216,11 @@ final class LiveAudioSession: NSObject {
           attempt,
           String(describing: error)
         )
-        continue
       }
-      candidate.disconnectNodeOutput(candidate.inputNode)
-      candidate.disconnectNodeOutput(monitor)
-      candidate.detach(monitor)
-      NSLog("[LiveAudio] negotiated input format attempt %d: %@", attempt, format.debugDescription)
       if isValidFormat(format) {
         return (candidate, candidatePlayers, format)
       }
+      Thread.sleep(forTimeInterval: 0.3)
     }
     throw LiveAudioError.microphoneUnavailable
   }
