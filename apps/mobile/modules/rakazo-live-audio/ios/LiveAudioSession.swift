@@ -31,9 +31,12 @@ final class LiveAudioSession: NSObject {
   private var socket: URLSessionWebSocketTask?
   private var engine = AVAudioEngine()
   private var player = AVAudioPlayerNode()
-  /// The microphone's samples land in this node's format, so the tap carries the pipe's. */
-  private var upMixer = AVAudioMixerNode()
-  private var recvConverter: AVAudioConverter?
+  /// The microphone's hardware format, which voice processing dictates.
+  private var inputFormat: AVAudioFormat?
+  /// Converts that format to the pipe's, off the render thread.
+  private var upConverter: AVAudioConverter?
+  /// Serial, so one conversion runs at a time and the converter is never used twice over.
+  private let upQueue = DispatchQueue(label: "rakazo.live-audio.capture")
   private var upCarry = Data()
   private var nextSampleTime: Int64?
   private var playing = false
@@ -55,27 +58,30 @@ final class LiveAudioSession: NSObject {
 
   func start() throws {
     if ownsAudioSession {
-      try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+      // The chat mode is what turns on Apple's echo cancellation, gain control and noise
+      // suppression; without it a call on speaker hears itself.
+      try AVAudioSession.sharedInstance().setCategory(
+        .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth]
+      )
       try AVAudioSession.sharedInstance().setActive(true)
     }
     let downFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
     )!
-    let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-    recvConverter = AVAudioConverter(from: downFormat, to: outputFormat)
-    // The engine converts the microphone for us: the input node feeds a mixer node set to
-    // the pipe's format, so the tap receives 16 kHz mono PCM16 without a converter of our
-    // own. Asking the input node's tap for that format directly is refused.
     let upFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
     )!
-    upMixer = AVAudioMixerNode()
-    engine.attach(upMixer)
+    // The playback graph goes in before voice processing is enabled, so the voice-processing
+    // unit sees the output bus as the echo it has to cancel.
     engine.attach(player)
-    engine.connect(engine.inputNode, to: upMixer, format: upFormat)
-    // The player carries the provider's audio, so it feeds the main mixer, never the
-    // microphone's mixer: connecting the two would play the caller back to themselves.
-    engine.connect(player, to: engine.mainMixerNode, format: outputFormat)
+    engine.connect(player, to: engine.mainMixerNode, format: downFormat)
+    // Must be set while the engine is stopped.
+    try engine.inputNode.setVoiceProcessingEnabled(true)
+    // Voice processing decides the capture format from the hardware, and the input node's
+    // tap and connections must take it as it is: asking for any other is refused outright.
+    let capturedFormat = engine.inputNode.outputFormat(forBus: 0)
+    inputFormat = capturedFormat
+    upConverter = AVAudioConverter(from: capturedFormat, to: upFormat)
 
     let configuration = URLSessionConfiguration.default
     configuration.httpAdditionalHeaders = headers
@@ -88,7 +94,7 @@ final class LiveAudioSession: NSObject {
     readLoop()
 
     playing = true
-    configureCapture()
+    configureCapture(inputFormat: capturedFormat)
     engine.prepare()
     try engine.start()
   }
@@ -101,9 +107,8 @@ final class LiveAudioSession: NSObject {
     socket = nil
     player.stop()
     engine.stop()
-    upMixer.removeTap(onBus: 0)
+    engine.inputNode.removeTap(onBus: 0)
     engine.detach(player)
-    engine.detach(upMixer)
     nextSampleTime = nil
     if ownsAudioSession {
       try? AVAudioSession.sharedInstance().setActive(false)
@@ -115,21 +120,89 @@ final class LiveAudioSession: NSObject {
   // MARK: Capture up
 
   /**
-   * Taps the microphone at the format the pipe sends, so the audio engine converts on the
-   * render thread instead of this tap running a converter: converting inside the tap
-   * raises a fatal exception on a real-time thread.
+   * Taps the microphone in the hardware's own format. Only a copy of the samples happens
+   * on the render thread: conversion and the socket live on the capture queue, and a
+   * converter that runs on this thread aborts the process rather than throwing.
    */
-  private func configureCapture() {
-    // The mixer node's own format is the pipe's, so the tap takes it as it is.
-    upMixer.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+  private func configureCapture(inputFormat: AVAudioFormat) {
+    engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) {
+      [weak self] buffer, _ in
       guard let self, self.playing else { return }
-      self.upCarry.append(self.bytes(of: buffer))
-      while self.upCarry.count >= Self.upChunkFrames * 2 {
-        let chunk = self.upCarry.prefix(Self.upChunkFrames * 2)
-        self.upCarry.removeFirst(Self.upChunkFrames * 2)
-        self.socket?.send(.data(Data(chunk))) { _ in }
+      let channels = self.channelData(of: buffer)
+      self.upQueue.async {
+        self.sendUp(channels, frameLength: buffer.frameLength)
       }
     }
+  }
+
+  /// The tap's samples as one block per channel, in the buffer's own layout.
+  private func channelData(of buffer: AVAudioPCMBuffer) -> [Data] {
+    let stride = buffer.stride
+    let count = Int(buffer.frameLength) * stride
+    guard count > 0 else { return [] }
+    switch buffer.format.commonFormat {
+    case .pcmFormatFloat32:
+      guard let channels = buffer.floatChannelData else { return [] }
+      return (0..<Int(buffer.format.channelCount)).map { index in
+        Data(bytes: UnsafeRawPointer(channels[index]), count: count)
+      }
+    case .pcmFormatInt16:
+      guard let channels = buffer.int16ChannelData else { return [] }
+      return (0..<Int(buffer.format.channelCount)).map { index in
+        Data(bytes: UnsafeRawPointer(channels[index]), count: count)
+      }
+    default:
+      return []
+    }
+  }
+
+  private func sendUp(_ channels: [Data], frameLength: AVAudioFrameCount) {
+    guard playing, let converter = upConverter, let inputFormat else { return }
+    let source = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frameLength)
+    guard let source, let destination = AVAudioPCMBuffer(
+      pcmFormat: converter.outputFormat,
+      frameCapacity: frameLength * AVAudioFrameCount(converter.outputFormat.sampleRate / inputFormat.sampleRate) + 1
+    ) else { return }
+    fill(source, with: channels)
+    do {
+      try converter.convert(to: destination, from: source)
+    } catch {
+      // A buffer that cannot be converted is dropped: the call keeps streaming what can.
+      return
+    }
+    upCarry.append(pcm16Bytes(of: destination))
+    while upCarry.count >= Self.upChunkFrames * 2 {
+      let chunk = upCarry.prefix(Self.upChunkFrames * 2)
+      upCarry.removeFirst(Self.upChunkFrames * 2)
+      socket?.send(.data(Data(chunk))) { _ in }
+    }
+  }
+
+  private func fill(_ buffer: AVAudioPCMBuffer, with channels: [Data]) {
+    guard buffer.format.commonFormat == .pcmFormatFloat32,
+      let destination = buffer.floatChannelData
+    else {
+      guard let destination = buffer.int16ChannelData else { return }
+      for (index, block) in channels.enumerated() where index < Int(buffer.format.channelCount) {
+        block.withUnsafeBytes { destination[index].update(from: $0.baseAddress, count: $0.count) }
+      }
+      buffer.frameLength = AVAudioFrameCount(blockLength(of: channels, stride: buffer.stride))
+      return
+    }
+    for (index, block) in channels.enumerated() where index < Int(buffer.format.channelCount) {
+      block.withUnsafeBytes { destination[index].update(from: $0.baseAddress, count: $0.count) }
+    }
+    buffer.frameLength = AVAudioFrameCount(blockLength(of: channels, stride: buffer.stride))
+  }
+
+  private func blockLength(of channels: [Data], stride: Int) -> Int {
+    guard stride > 0, let first = channels.first else { return 0 }
+    return first.count / stride
+  }
+
+  private func pcm16Bytes(of buffer: AVAudioPCMBuffer) -> Data {
+    guard let channel = buffer.int16ChannelData?[0] else { return Data() }
+    return Data(bytes: channel, count: Int(buffer.frameLength) * buffer.stride)
   }
 
   // MARK: Playback down
@@ -140,18 +213,15 @@ final class LiveAudioSession: NSObject {
       commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
     )!
     let frameCount = AVAudioFrameCount(data.count / 2)
-    guard frameCount > 0, let recvConverter else { return }
-    guard let source = AVAudioPCMBuffer(pcmFormat: downFormat, frameCapacity: frameCount) else { return }
-    source.frameLength = frameCount
-    guard let bytesIn = source.int16ChannelData?[0] else { return }
+    guard frameCount > 0 else { return }
+    guard let chunk = AVAudioPCMBuffer(pcmFormat: downFormat, frameCapacity: frameCount) else { return }
+    chunk.frameLength = frameCount
+    guard let bytesIn = chunk.int16ChannelData?[0] else { return }
     memcpy(bytesIn, (data as NSData).bytes, data.count)
 
-    let outputFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-    guard let out = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frameCount) else { return }
-    guard convert(source, into: out, using: recvConverter), out.frameLength > 0 else { return }
-
-    // Schedule by sample time so chunks play gapless; a late chunk clamps to just past now.
-    let rate = outputFormat.sampleRate
+    // The player node is connected at the pipe's rate, so the engine converts to the output
+    // hardware itself: nothing here resamples.
+    let rate = downFormat.sampleRate
     let now = player.lastRenderTime
       .flatMap { player.playerTime(forNodeTime: $0).flatMap { $0.sampleTime } }
       ?? nextSampleTime
@@ -159,8 +229,8 @@ final class LiveAudioSession: NSObject {
     let lead = Int64(0.02 * rate)
     let start = max(nextSampleTime ?? now, now + lead)
     let when = AVAudioTime(sampleTime: start, atRate: rate)
-    player.scheduleBuffer(out, at: when, completionHandler: nil)
-    nextSampleTime = start + Int64(out.frameLength)
+    player.scheduleBuffer(chunk, at: when, completionHandler: nil)
+    nextSampleTime = start + Int64(chunk.frameLength)
     player.play()
   }
 
@@ -207,22 +277,18 @@ final class LiveAudioSession: NSObject {
     default: break
     }
   }
+}
 
-  // MARK: Audio conversion helpers
-
-  private func convert(
-    _ source: AVAudioPCMBuffer, into destination: AVAudioPCMBuffer, using converter: AVAudioConverter
-  ) -> Bool {
-    do {
-      try converter.convert(to: destination, from: source)
-    } catch {
-      return destination.frameLength > 0
-    }
-    return destination.frameLength > 0
+private extension UnsafeMutablePointer where Pointee == Float32 {
+  func update(from source: UnsafeRawPointer?, count: Int) {
+    guard let source else { return }
+    memcpy(self, source, count)
   }
+}
 
-  private func bytes(of buffer: AVAudioPCMBuffer) -> Data {
-    guard let channel = buffer.int16ChannelData?[0] else { return Data() }
-    return Data(bytes: channel, count: Int(buffer.frameLength) * 2)
+private extension UnsafeMutablePointer where Pointee == Int16 {
+  func update(from source: UnsafeRawPointer?, count: Int) {
+    guard let source else { return }
+    memcpy(self, source, count)
   }
 }
