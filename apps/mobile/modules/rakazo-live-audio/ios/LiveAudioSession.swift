@@ -60,6 +60,9 @@ final class LiveAudioSession: NSObject {
   private var loggedFirstBuffer = false
   private var loggedAudibleBuffer = false
   private var loggedFirstSend = false
+  private var capturePeak = 0.0
+  private var convertedPeak = 0.0
+  private var buffersSinceLevelLog = 0
 
   private static let upSampleRate = 16_000.0
   private static let downSampleRate = 24_000.0
@@ -395,23 +398,35 @@ final class LiveAudioSession: NSObject {
       }
       return
     }
-    if !loggedFirstBuffer || !loggedAudibleBuffer {
-      let peak = peakLevel(of: channels, format: inputFormat)
-      if !loggedFirstBuffer {
-        loggedFirstBuffer = true
-        NSLog(
-          "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
-          peak,
-          frameLength,
-          destination.frameLength
-        )
-      }
-      if !loggedAudibleBuffer, peak > 0.01 {
-        loggedAudibleBuffer = true
-        NSLog("[LiveAudio] capture audible: peak %.4f", peak)
-      }
+    let converted = pcm16Bytes(of: destination)
+    capturePeak = max(capturePeak, peakLevel(of: channels, format: inputFormat))
+    convertedPeak = max(convertedPeak, peakLevel(of: [converted], format: destination.format))
+    buffersSinceLevelLog += 1
+    if !loggedFirstBuffer {
+      loggedFirstBuffer = true
+      NSLog(
+        "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
+        capturePeak,
+        frameLength,
+        destination.frameLength
+      )
     }
-    upCarry.append(pcm16Bytes(of: destination))
+    if !loggedAudibleBuffer, capturePeak > 0.01 {
+      loggedAudibleBuffer = true
+      NSLog("[LiveAudio] capture audible: peak %.4f", capturePeak)
+    }
+    if buffersSinceLevelLog >= 100 {
+      NSLog(
+        "[LiveAudio] capture level: source %.4f, converted %.4f over %d buffers",
+        capturePeak,
+        convertedPeak,
+        buffersSinceLevelLog
+      )
+      capturePeak = 0
+      convertedPeak = 0
+      buffersSinceLevelLog = 0
+    }
+    upCarry.append(converted)
     while upCarry.count >= Self.upChunkFrames * 2 {
       let chunk = upCarry.prefix(Self.upChunkFrames * 2)
       upCarry.removeFirst(Self.upChunkFrames * 2)
