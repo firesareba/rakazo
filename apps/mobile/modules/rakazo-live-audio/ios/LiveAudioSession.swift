@@ -114,7 +114,7 @@ final class LiveAudioSession: NSObject {
     {
       try engine.inputNode.setVoiceProcessingEnabled(true)
     }
-    NSLog("[LiveAudio] voice processing %s", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
+    NSLog("[LiveAudio] voice processing %@", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
     NSLog("[LiveAudio] voice processing on; reading capture format")
