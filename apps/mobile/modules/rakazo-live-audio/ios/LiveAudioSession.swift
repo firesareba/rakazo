@@ -100,9 +100,21 @@ final class LiveAudioSession: NSObject {
       engine.connect(player, to: engine.mainMixerNode, format: downFormat)
       players[botId] = player
     }
-    NSLog("[LiveAudio] players connected; enabling voice processing")
-    // Must be set while the engine is stopped.
-    try engine.inputNode.setVoiceProcessingEnabled(true)
+    // Must be set while the engine is stopped. Voice processing asserts rather than
+    // throwing when it cannot be created (a machine with no usable input), so it is only
+    // asked of a session that reports one; without it the call simply runs unprocessed.
+    let preFormat = engine.inputNode.outputFormat(forBus: 0)
+    NSLog(
+      "[LiveAudio] pre-processing format %@, isInputAvailable %d",
+      preFormat.debugDescription,
+      AVAudioSession.sharedInstance().isInputAvailable ? 1 : 0
+    )
+    if AVAudioSession.sharedInstance().isInputAvailable,
+      preFormat.sampleRate.isFinite, preFormat.sampleRate > 0, preFormat.channelCount >= 1
+    {
+      try engine.inputNode.setVoiceProcessingEnabled(true)
+    }
+    NSLog("[LiveAudio] voice processing %s", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
     NSLog("[LiveAudio] voice processing on; reading capture format")
