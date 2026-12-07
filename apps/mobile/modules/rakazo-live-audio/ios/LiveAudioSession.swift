@@ -97,34 +97,24 @@ final class LiveAudioSession: NSObject {
     let graph = try buildGraph(downFormat: downFormat)
     engine = graph.engine
     players = graph.players
-    // Must be set while the engine is stopped. Voice processing asserts rather than
-    // throwing when it cannot be created (a machine with no usable input), so it is only
-    // asked of a session that reports one; without it the call simply runs unprocessed.
+    // No voice-processing unit on the input node: enabling it asserts inside the audio
+    // graph when the route is mid-transition (at 0 Hz, and once observed even at a
+    // reported 48 kHz), taking the whole process down with no catchable error. The
+    // session's voice-chat mode already asks the system for echo cancellation, gain and
+    // noise suppression, so the call runs processed without the unit.
     let preFormat = graph.inputFormat
     NSLog(
-      "[LiveAudio] pre-processing format %@, isInputAvailable %d",
+      "[LiveAudio] input format %@, isInputAvailable %d",
       preFormat.debugDescription,
       AVAudioSession.sharedInstance().isInputAvailable ? 1 : 0
     )
-    // Voice processing is only attempted on a format that already exists: asking for it
-    // at 0 Hz asserts inside the audio graph. A thrown refusal leaves the call
-    // unprocessed rather than not started.
-    if AVAudioSession.sharedInstance().isInputAvailable, isValidFormat(preFormat) {
-      do {
-        try engine.inputNode.setVoiceProcessingEnabled(true)
-        engine.prepare()
-      } catch {
-        NSLog("[LiveAudio] voice processing unavailable: %@", String(describing: error))
-      }
-    }
-    NSLog("[LiveAudio] voice processing %@", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
-    // Voice processing decides the capture format from the hardware, and the input node's
-    // tap and connections must take it as it is: asking for any other is refused outright.
+    // The capture format is the hardware's, and the input node's tap must take it as it
+    // is: asking for any other is refused outright.
     NSLog("[LiveAudio] reading capture format")
     let capturedFormat = waitForInputFormat(engine)
-    // Voice processing decides this from the hardware, and a machine with no usable input
-    // hands back an empty one. Building a buffer or a converter from it aborts the process,
-    // so the call fails here instead, where it can be reported.
+    // A machine with no usable input hands back an empty format. Building a buffer or a
+    // converter from it aborts the process, so the call fails here instead, where it can
+    // be reported.
     if !isValidFormat(capturedFormat) {
       throw LiveAudioError.microphoneUnavailable
     }
