@@ -58,6 +58,7 @@ final class LiveAudioSession: NSObject {
   private var stopped = false
   private var loggedConversionFailure = false
   private var loggedFirstBuffer = false
+  private var loggedAudibleBuffer = false
   private var loggedFirstSend = false
 
   private static let upSampleRate = 16_000.0
@@ -394,14 +395,21 @@ final class LiveAudioSession: NSObject {
       }
       return
     }
-    if !loggedFirstBuffer {
-      loggedFirstBuffer = true
-      NSLog(
-        "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
-        peakLevel(of: channels, format: inputFormat),
-        frameLength,
-        destination.frameLength
-      )
+    if !loggedFirstBuffer || !loggedAudibleBuffer {
+      let peak = peakLevel(of: channels, format: inputFormat)
+      if !loggedFirstBuffer {
+        loggedFirstBuffer = true
+        NSLog(
+          "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
+          peak,
+          frameLength,
+          destination.frameLength
+        )
+      }
+      if !loggedAudibleBuffer, peak > 0.01 {
+        loggedAudibleBuffer = true
+        NSLog("[LiveAudio] capture audible: peak %.4f", peak)
+      }
     }
     upCarry.append(pcm16Bytes(of: destination))
     while upCarry.count >= Self.upChunkFrames * 2 {
