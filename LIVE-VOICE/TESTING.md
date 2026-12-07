@@ -74,10 +74,12 @@ Run the whole list in one sitting per build; nothing here needs a per-change loo
 
 ## Status — 2026-12-07
 
-Simulator Layer 1, proven this session on mobile17 + the final native build: pipe
+Simulator Layer 1, observed this session on mobile17 + the final native build
+(pending independent re-verification — do not cite as proven): pipe
 attach/detach and framing over the real socket, mic capture at the hardware format,
-conversion to 16 kHz PCM16, frames sent, model audio back (greeting transcripts in
-thread), clean hang-up, fallback turn loop when the pipe cannot start. Still open
+conversion to 16 kHz PCM16, frames sent, model greeting transcripts in thread,
+clean hang-up, fallback turn loop when the pipe cannot start. Speech-to-transcript
+was not demonstrated (injection was muted/low-level, then aborted). Still open
 from Layer 1: the deterministic BlackHole duplex assert (scripted WAV → transcript →
 reply audio → barge-in) and the push-path item. Acoustic injection through the Mac's
 speakers was tried and abandoned — unreliable levels, and it must never be done

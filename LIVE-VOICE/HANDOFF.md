@@ -185,10 +185,12 @@ Audio findings, in order:
 Storage, 2026-12-07: local free ~13 GB after deleting Xcode DerivedData (kept
 /tmp/rk-dd); VPS free ~21 GB after pruning old app images and builder cache.
 
-## 2026-12-07 (later): duplex pipe live end-to-end on the simulator
+## 2026-12-07 (later): duplex pipe attached and running on the simulator
 
-Deployed: `gemini-live-mobile17`. One-to-one calls now attach, run, and exchange
-audio on the simulator; group-call verification is the remaining step.
+Deployed: `gemini-live-mobile17`. One-to-one calls attach and run on the simulator,
+with audio frames flowing both ways at the socket level. Whether spoken words are
+cleanly transcribed and answered was **not** demonstrated this session (see the
+final section) — do not treat the up-path as proven.
 
 Failures found and fixed, in the order they were peeled:
 
@@ -233,7 +235,12 @@ first audible buffer, first send.
 Checks: `pnpm checks` 211/211. Call-session types moved to
 `call-session-types.ts` (1000-line-file ratchet). Branch pushed; no upstream PR.
 
-## 2026-12-07 (final): one-to-one duplex accepted working; group verification remains
+## 2026-12-07 (final): evidence so far, independent verification pending
+
+Do not summarize this section as "it works". The owner explicitly asked for an
+independent, skeptical re-check before any such claim, because an overstated
+"works" buries the underlying issue. Treat every item below as observed-in-logs
+by the session that wrote the code, pending that audit.
 
 State at handoff:
 
@@ -245,10 +252,13 @@ State at handoff:
   211/211; api and mobile typechecks clean; targeted suites green (api calls,
   voice-live, mobile call session incl. the new pipe-starting test, web api-proxy).
 
-Proven on the simulator this session: pipe attach (server log), engine running,
-capture flowing with audible peaks, converted frames sending, the model's greeting
-arriving as live thread fragments, clean hang-up (close 1000), no crashes on the
-final binary. The owner accepted one-to-one duplex as working.
+Observed on the simulator this session (device logs, screenshots in `.sim-shots/`,
+server logs): pipe attach (server log), engine running, capture flowing with
+audible peaks, converted frames sending, the model's greeting arriving as live
+thread fragments, clean hang-up (close 1000), no crashes on the final binary.
+**Not observed:** a transcript of injected speech, or a bot reply to it. The
+up-path therefore remains undemonstrated; frames reaching Gemini is not the same
+as Gemini understanding them.
 
 **Hard rule learned the expensive way: never raise the Mac's volume or play audio
 through its speakers without the owner's explicit permission.** Acoustic injection
