@@ -119,6 +119,19 @@ describe("apiProxy", () => {
     expect(await response.json()).toMatchObject({ "x-forwarded-for": "203.0.113.9, 127.0.0.1" });
   });
 
+  it("forwards the live voice socket with its call id", async () => {
+    const { target, upgrades } = await startApi();
+    const port = await startPreview(target);
+
+    await expect(
+      upgrade(port, {
+        path: "/api/voice/live?callId=call-1",
+        headers: { Authorization: "Bearer fake-token" },
+      }),
+    ).resolves.toBe(101);
+    expect(upgrades).toHaveLength(1);
+  });
+
   it.each([
     "/api/threads",
     "/rpc",
@@ -126,6 +139,9 @@ describe("apiProxy", () => {
     `${USER_DEVICE_CONNECT_PATH}%2f..%2fthreads`,
     `${USER_DEVICE_CONNECT_PATH}x`,
     `${USER_DEVICE_CONNECT_PATH}/../../threads`,
+    "/api/voice/livex",
+    "/api/voice/live/extra",
+    "/api/voice/lives?callId=call-1",
   ])("forwards no other upgrade path, such as %s", async (path) => {
     const { target, upgrades } = await startApi();
     const port = await startPreview(target);
