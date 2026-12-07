@@ -4,6 +4,7 @@ import { USER_DEVICE_CONNECT_PATH } from "@rakazo/contracts";
 import { deadlineSignal } from "@rakazo/core";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { stopOnShutdownSignals } from "@rakazo/core/node/shutdown-signals";
+import { WebSocketServer } from "ws";
 
 loadRootEnv();
 await unwrapEnvFromKeyManager();
@@ -23,16 +24,38 @@ const stopStallWatch = watchEventLoopStalls("api.event_loop_stalled");
 try {
   const env = loadEnv();
   const { app, stop, handleUpgrade } = await createApp({ ...env, logger });
-  const server = serve({ fetch: app.fetch, port: env.port, hostname: env.apiHost }, () => {
-    logger.info("api listening", { "http.host": env.apiHost, "http.port": env.port });
-  });
+  // The adapter only upgrades WebSocket routes when given a server to hand sockets to;
+  // without one its routes are never reached and their sockets hang unanswered.
+  const webSocketServer = new WebSocketServer({ noServer: true });
+  const server = serve(
+    {
+      fetch: app.fetch,
+      port: env.port,
+      hostname: env.apiHost,
+      websocket: { server: webSocketServer },
+    },
+    () => {
+      logger.info("api listening", { "http.host": env.apiHost, "http.port": env.port });
+    },
+  );
   // Desktop apps hold an outbound socket so bots can reach the user's own computer. Only
   // that path is claimed here: every other upgrade belongs to the app's own WebSocket
   // routes, and ending their sockets here would refuse them before Hono ever sees them.
   if (handleUpgrade) {
     server.on("upgrade", (request, socket, head) => {
       const path = new URL(request.url ?? "/", "http://device").pathname;
-      if (path === USER_DEVICE_CONNECT_PATH) handleUpgrade(request, socket, head);
+      if (path === USER_DEVICE_CONNECT_PATH) {
+        handleUpgrade(request, socket, head);
+        return;
+      }
+      // An upgrade the app's routes never take (a failed or errored fetch) gets no answer
+      // from the adapter either, because this second listener exists. Refuse it once it
+      // is clear nothing else will: a taken upgrade has already written its handshake.
+      setTimeout(() => {
+        if (!socket.destroyed && socket.bytesWritten === 0) {
+          socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        }
+      }, 10_000).unref();
     });
   }
 
