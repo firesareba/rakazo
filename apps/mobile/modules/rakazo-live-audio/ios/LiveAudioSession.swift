@@ -104,8 +104,15 @@ final class LiveAudioSession: NSObject {
     // throwing when it cannot be created (a machine with no usable input), so it is only
     // asked of a session that reports one; without it the call simply runs unprocessed.
     // No prepare yet: preparing a graph with no valid input format locks that in, and
-    // voice processing is what forces a real one to exist.
-    let preFormat = engine.inputNode.outputFormat(forBus: 0)
+    // voice processing is what forces a real one to exist. When the node reports no
+    // format at all, starting the engine is what makes it negotiate one.
+    var preFormat = engine.inputNode.outputFormat(forBus: 0)
+    if !isValidFormat(preFormat) {
+      engine.prepare()
+      try engine.start()
+      preFormat = waitForInputFormat()
+      engine.stop()
+    }
     NSLog(
       "[LiveAudio] pre-processing format %@, isInputAvailable %d",
       preFormat.debugDescription,
@@ -114,7 +121,7 @@ final class LiveAudioSession: NSObject {
     // The pre-processing format can read 0 Hz on a session whose route is not up yet;
     // enabling voice processing is what forces one to exist, so it is attempted whenever
     // an input is reported and a thrown refusal leaves the call unprocessed.
-    if AVAudioSession.sharedInstance().isInputAvailable {
+    if AVAudioSession.sharedInstance().isInputAvailable, isValidFormat(preFormat) {
       do {
         try engine.inputNode.setVoiceProcessingEnabled(true)
         engine.prepare()
@@ -164,6 +171,10 @@ final class LiveAudioSession: NSObject {
    * as 0 Hz until the audio route exists, which varies from call to call, so the first
    * reading is not evidence about the hardware.
    */
+  private func isValidFormat(_ format: AVAudioFormat) -> Bool {
+    format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount >= 1
+  }
+
   private func waitForInputFormat() -> AVAudioFormat {
     var format = engine.inputNode.outputFormat(forBus: 0)
     for _ in 0..<150 {
