@@ -232,3 +232,46 @@ first audible buffer, first send.
 
 Checks: `pnpm checks` 211/211. Call-session types moved to
 `call-session-types.ts` (1000-line-file ratchet). Branch pushed; no upstream PR.
+
+## 2026-12-07 (final): one-to-one duplex accepted working; group verification remains
+
+State at handoff:
+
+- Branch `gemini-live-voice` at `9ab6c0779`, pushed, even with origin. No upstream PR
+  (owner approval required before any PR; see PR-GATE.md).
+- Server deployed: `gemini-live-mobile17` (from `1d8673d97`; the frame-handler fix).
+  Earlier tags were pruned from the VPS; rebuild from `rakazo-src` to roll back.
+- Simulator binary includes the diagnostic logging up to `9ab6c0779`. `pnpm checks`
+  211/211; api and mobile typechecks clean; targeted suites green (api calls,
+  voice-live, mobile call session incl. the new pipe-starting test, web api-proxy).
+
+Proven on the simulator this session: pipe attach (server log), engine running,
+capture flowing with audible peaks, converted frames sending, the model's greeting
+arriving as live thread fragments, clean hang-up (close 1000), no crashes on the
+final binary. The owner accepted one-to-one duplex as working.
+
+**Hard rule learned the expensive way: never raise the Mac's volume or play audio
+through its speakers without the owner's explicit permission.** Acoustic injection
+(`say` through the speakers into the built-in mic) was used to test the up-path; it
+blasted audio while the owner was in class. Volume was restored to 0/muted. The
+deterministic route in TESTING.md (BlackHole loopback via Simulator ▸ I/O ▸ Audio
+Input, scripted WAV in) is the way to redo that proof — set it up with the owner
+present, never via speakers.
+
+Remaining verification, in order:
+
+1. Deterministic duplex speech test via BlackHole: scripted WAV → transcript assert
+   → reply audio assert → barge-in flush (TESTING.md Layer 1).
+2. Group call end-to-end on the simulator: group entry point, per-bot playback,
+   meeting fan-out, call-order ranks (Forge #1 engineering, Sage heads research).
+3. Layer 2 device pass (TESTING.md): CallKit ring, cold launch, routing, session
+   longevity, network flap, multi-surface, Android parity.
+4. Layer 3 security pass before any PR.
+
+Simulator specifics for the next session: iPhone 18 Pro
+`DE36DCA1-F3C7-45C5-A33B-4C0D2B5A0DDB`; Metro on :8081; the app reaches the VPS via
+the ts.net host (tailscale serve → web :5173 → api :3100, both tiers now forward
+`/api/voice/live` upgrades); incremental builds reuse DerivedData at `/tmp/rk-dd`;
+screenshots land in `.sim-shots/`. Diagnostics kept in the native pipe (negotiation
+attempts with route inputs, first-buffer/audible peaks, periodic capture levels,
+first send, socket/engine failures) earned their keep — trim only with care.

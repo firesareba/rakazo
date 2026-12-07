@@ -71,3 +71,16 @@ Run the whole list in one sitting per build; nothing here needs a per-change loo
 - Transcript writes are per-user/space-scoped (RLS) and idempotent (re-sent turns)
 - Push compliance: every VoIP push path ends in a reported call (Apple enforcement)
 - Depscans + the repo's `pnpm checks` + a manual diff review of every touched file before PR
+
+## Status — 2026-12-07
+
+Simulator Layer 1, proven this session on mobile17 + the final native build: pipe
+attach/detach and framing over the real socket, mic capture at the hardware format,
+conversion to 16 kHz PCM16, frames sent, model audio back (greeting transcripts in
+thread), clean hang-up, fallback turn loop when the pipe cannot start. Still open
+from Layer 1: the deterministic BlackHole duplex assert (scripted WAV → transcript →
+reply audio → barge-in) and the push-path item. Acoustic injection through the Mac's
+speakers was tried and abandoned — unreliable levels, and it must never be done
+without the owner's explicit permission; **never raise or play Mac audio unannounced**
+(see HANDOFF.md). Group-call simulator verification and the Layer 2 device pass
+remain (HANDOFF.md, "2026-12-07 (final)").
