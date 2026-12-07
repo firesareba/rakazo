@@ -7,6 +7,7 @@ sign-off pass per build**, not per change.
 ## Layer 1 — Automated, simulator + CI, run on every push
 
 Server (runs in the VPS checkout, and in CI when the PR is opened):
+
 ```bash
 cd /home/ubuntu/rakazo-src   # == the fork at branch gemini-live-voice
 npx --yes pnpm@12 --filter @rakazo/api exec vitest run src/calls/ src/routes/threads.test.ts
@@ -16,11 +17,12 @@ npx --yes pnpm@12 --filter @rakazo/api exec tsc --noEmit        # 2 pre-existing
 npx --yes pnpm@12 --filter @rakazo/adapters exec tsc --noEmit
 npx --yes pnpm@12 exec biome check <changed files>              # ^^^ AGENTS.md requires biome clean
 ```
-Baseline to preserve: **126 green in `apps/api/src/calls/`** (incl. `live-session.test.ts`:
+Baseline to preserve: **150 green in `apps/api/src/calls/`** (measured 2026-12-07 at HEAD `13c251aaa`; incl. `live-session.test.ts`:
 lifecycle, pipes, persistence, turns, refusals), 52 green in the voice suites, 50 in
 conformance, factory catalog order test updated with `gemini-live`.
 
 Simulator (Xcode 27-era iOS sim; also the Android emulator where noted):
+
 - Mic capture is the host Mac's mic; play a file into the mic via **Simulator ▸ I/O ▸ Audio
   Input** (BlackHole 2ch loopback) for **deterministic duplex tests**:
   1. inject a scripted WAV (a fixed spoken query) into the sim's mic
@@ -74,12 +76,17 @@ Run the whole list in one sitting per build; nothing here needs a per-change loo
 
 ## Status — 2026-12-07
 
-Simulator Layer 1, observed this session on mobile17 + the final native build
-(pending independent re-verification — do not cite as proven): pipe
-attach/detach and framing over the real socket, mic capture at the hardware format,
-conversion to 16 kHz PCM16, frames sent, model greeting transcripts in thread,
-clean hang-up, fallback turn loop when the pipe cannot start. Speech-to-transcript
-was not demonstrated (injection was muted/low-level, then aborted). Still open
+Simulator Layer 1, independently audited 2026-12-07 on mobile17 + the final
+native build — corroborated: pipe attach (server + device logs, 3 calls), mic
+capture at the hardware format, conversion to 16 kHz PCM16, first mic chunk sent
+per call, provider close 1000 per call. Code/test-supported only (not observed
+on device): socket framing beyond first send, fallback turn loop when the pipe
+cannot start, down-path playback. Model greeting fragments persist **before**
+the pipe attaches (server-side, pipe-independent), and a turn-based
+`/api/voice/speak` greeting plays during negotiation; neither evidences live
+down-path audio. Speech-to-transcript was not demonstrated — zero user
+transcripts persisted across the audited calls (injection was muted/low-level,
+then aborted). Still open
 from Layer 1: the deterministic BlackHole duplex assert (scripted WAV → transcript →
 reply audio → barge-in) and the push-path item. Acoustic injection through the Mac's
 speakers was tried and abandoned — unreliable levels, and it must never be done

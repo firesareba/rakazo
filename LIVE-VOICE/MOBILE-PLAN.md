@@ -1,9 +1,12 @@
 # Mobile Native Duplex (Plan C) — Implementation Plan
 
-**Status: Phase 1 + Phase 2 DONE (iOS transport built and wired, green in Xcode and the
-call suite). Phase 5 (tools mid-conversation) is BUILT and unit-tested, awaiting the
-device pass. Duplex without tools/approvals is not shippable — that gate now stands on a
-real duplex call executing a tool.**
+**Status: Phase 1 + Phase 2 code built and wired (Xcode builds green; call suite
+green). Simulator evidence is partial — pipe attach/capture/send observed, speech
+transcription and device playback undemonstrated (see HANDOFF.md independent audit,
+2026-12-07). Phase 5 (tools mid-conversation) code is built and unit-tested;
+end-to-end tool execution on a live duplex call is undemonstrated. Duplex without
+tools/approvals is not shippable — that gate now stands on a real duplex call
+executing a tool.**
 
 ## Goal state
 
@@ -36,17 +39,18 @@ real duplex call executing a tool.**
 ## STATUS UPDATE (handoff continuation, this branch)
 
 - **Phase 1 DONE + builds green in Xcode** (`tools.xcode.BuildProject`, iOS 27.2 simulator destination, `Rakazo.xcworkspace`). New module `apps/mobile/modules/rakazo-live-audio/`:
-  - `ios/LiveAudioSession.swift` — capture tap → 16 kHz int16 frames → socket; socket audio → 24 kHz int16 → `AVAudioPlayerNode` gapless scheduling with flush; session never configures the audio session
+  - `ios/LiveAudioSession.swift` — capture tap → 16 kHz int16 frames → socket; socket audio → 24 kHz int16 → `AVAudioPlayerNode` gapless scheduling with flush; configures the audio session only on the CallKit-free path (`ownsAudioSession`)
   - `ios/RakazoLiveAudioModule.swift` — `start(url, headers, ownsAudioSession)` / `stop()` + `onFrame`/`onClosed` events (emit labels `event:payload:`; every path returns a status string)
   - `src/LiveAudioModule.ts` + `src/index.ts` — deferred, test-safe bridge; throws never at import (tests import the module path twice → resolve via `requireNativeModule` lazily in a try/catch)
 - **Phase 2 DONE + tests green** — `apps/mobile/lib/calls/call-session.ts` starts the pipe on call connect (url from `liveApi.apiBase` + the callId), suppresses the turn-based mic while a pipe is live, falls back to the turn flow on session error/close, detaches on hang-up; the native module is loaded via dynamic `import()` so the 493 call tests still pass
-- Build lessons for whoever continues: `emit` needs argument labels; `AVAudioInputNode`/`AVAudioMixerNode` expose formats via `outputFormat(forBus:)`; scheduling is `AVAudioTime(sampleTime:atRate:)` with the player's current sample time read via `lastRenderTime`/`playerTime(alphabet:)`; one-shot conversion is `convert(toto:from:)` (throws), NOT the block form; socket frames are `.data(...)`; sim needs a runtime installed (`xcodebuild -downloadPlatform iOS`), a device created/booted, and the MCP workspace approved via XcodeOpenWorkspace
+- Build lessons for whoever continues: `emit` needs argument labels; `AVAudioInputNode`/`AVAudioMixerNode` expose formats via `outputFormat(forBus:)`; scheduling is `AVAudioTime(sampleTime:atRate:)` with the player's current sample time read via `lastRenderTime`/`playerTime(alphabet:)`; conversion must use the block form `convert(to:error:withInputFrom:)`; the one-shot `convert(to:from:)` refuses sample-rate conversion outright (-50); socket frames are `.data(...)`; sim needs a runtime installed (`xcodebuild -downloadPlatform iOS`), a device created/booted, and the MCP workspace approved via XcodeOpenWorkspace
 
 ## Phase 1 reference (original scope, now built)
 
 Where: extend `apps/mobile/modules/rakazo-notifications/` (or add a sibling module
 `rakazo-live-audio` if mixing concerns cleaner — keep notifications/calls concerns split;
 the new module may import the session config types but not CallKit specifics). New surface:
+
 - `openPipe(callId, baseUrl, headers, token)` → connect `wss://…/api/voice/live?callId=…`
 - Native capture: `AVAudioEngine` input tap, resample to 16 kHz mono int16
   (AVAudioConverter as needed), push frames to the socket as binary
@@ -60,6 +64,7 @@ the new module may import the session config types but not CallKit specifics). N
   `didDeactivate` and `endCall`
 
 Xcode-27-era facts to build against (verified post-September 2026):
+
 - Simulator gets a real VoIP token and PushKit **delivers real VoIP pushes to it** — the
   app's push-payload handling is simulator-testable; the **CallKit ring UI is not** (the call
   ends immediately in sim with no screen)
@@ -109,7 +114,7 @@ Xcode-27-era facts to build against (verified post-September 2026):
    unknown-call/no-bot. Image `gemini-live-own1` on the VPS.
 2. Pipe-level rate/size guards exist implicitly via the base64/WS layers; add explicit frame
    size + rate tests in the adversarial pass rather than ad-hoc guards.
-3. The transcript sink persists user turns as `role: "user"` with the *answering* user as
+3. The transcript sink persists user turns as `role: "user"` with the _answering_ user as
    author — acceptable for single-user, document the behavior if multi-user later.
 
 ## Phase 5 — tools mid-conversation (the point of duplex) — NON-NEGOTIABLE REQUIREMENT
@@ -145,6 +150,7 @@ transport itself, and is a **backend-only** change (the pipes stay thin).
    model speaks a graceful failure), never drops the call.
 
 ### Acceptance
+
 - A duplex call where the user asks for a tool-backed action (search, reminder, anything on
   their agent) and observes: declaration made, call dispatched exactly once, approval spoken
   when required, result spoken, history in the thread
@@ -153,7 +159,6 @@ transport itself, and is a **backend-only** change (the pipes stay thin).
 - Security: tool execution scoped to the call owner (no cross-account reach), approval
   window bounded, high-risk tools (purchases, deletions) keep their interactive veto even
   if the voice path exists (security-review call, not mine to make alone)
-
 
 - Declare Rakazo tools as Live function calls on the session (from the same tool catalog the
   agent runs use), forward calls through the existing approval/tool executor, return results

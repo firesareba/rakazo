@@ -14,7 +14,7 @@ turn-based routes, and they share the one session.
  mobile pipe ─────► │  /api/voice/live WS ──► attachLivePipe ──┐                       │
  (native, plan C)  │                                          │                       │
  browser pipe ───► │  same route (built) ───────────────────► LiveCallSession (registry│
-                    │                                          │  keyed by callId)    │
+                    │                                          │  keyed by (callId, botId))    │
  turn client ─────► │  /api/voice/transcribe + /api/voice/     │                       │
  (mobile app today)│  speak ──► runLiveTurn (same session) ───┤                      │
                     │                                          ▼                       │
@@ -27,7 +27,7 @@ turn-based routes, and they share the one session.
                     │     └─ closed ──────────► closeLiveForCall (registry cleanup)    │
                     │                                          │                       │
                     │   transcript sink ──► thread messages (clientNonce               │
-                    │     call:<callId>:live-user:<n> / live-model:<n>, idempotent)    │
+                    │     call:<callId>:<botId>:live-user:<n> / live-model:<n>, idempotent)    │
                     └──────────────────────────────────────────────────────────────────┘
                                               │
                                               ▼  one provider session per call
@@ -37,6 +37,7 @@ turn-based routes, and they share the one session.
 ## Where the code lives (fork branch `gemini-live-voice`)
 
 ### Contracts (what "a voice provider that does live" means)
+
 - `packages/adapter-kit/src/types.ts` — `VoiceCapabilities.live?`, `LiveVoiceAudioFrame`
   (16 kHz mono PCM16 in), `LiveVoiceEvent` (audio / inputTranscript / outputTranscript /
   interrupted / turnComplete / closing / closed), `LiveVoiceSession`
@@ -46,6 +47,7 @@ turn-based routes, and they share the one session.
 - `packages/contracts/src/models/voice.ts` — `live?: boolean` on `VoiceCatalogEntry`
 
 ### The provider
+
 - `packages/adapters/src/providers/voice/gemini-live/gemini-live-voice.ts`
   - Raw WebSocket protocol against Google's official endpoint (no SDK dependency):
     `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=…`
@@ -68,8 +70,9 @@ turn-based routes, and they share the one session.
   API side; keep this export)
 
 ### The server-side session owner (the heart of the design)
+
 - `apps/api/src/calls/live-session.ts`
-  - `sessions: Map<callId, LiveCallSession>` — module-level registry
+  - `sessions: Map<string, LiveCallSession>` keyed by `(callId, botId)` — module-level registry
   - `openLiveForCall(deps, actor, {callId, botId?, voiceId?, sink?})` — resolves the caller's
     voice credential (`resolveVoiceTarget`), opens the session, starts the pump; reuse-safe
     (answering from a second device reuses); refusals return `{refusal: string}`:
@@ -86,7 +89,7 @@ turn-based routes, and they share the one session.
 - `apps/api/src/calls/voice-live.ts` — **the wire route**
   - `GET /api/voice/live?callId=…` → `upgradeWebSocket` (from `@hono/node-server`; the
     `hono/ws` import is wrong — the factory is the adapter package's export)
-  - Middleware: origin gate (`crossSiteCookieRequest`) then session auth (no actor → 401)
+  - Middleware: origin gate (`crossSiteCookieRequest`) then session auth (no actor → 401; upgrade requests pass through to the socket handler and are refused there over the socket with close 4001/4003 instead — see Rejections)
   - Factory: `attachLivePipe` → maps pipe frames to socket frames (audio as binary
     ArrayBuffer, everything else JSON); refuses with close 4000 + reason when the call has
     no session ("answer the call first")
@@ -103,6 +106,7 @@ turn-based routes, and they share the one session.
 - `apps/api/src/app.ts` — mounts `mountVoiceLiveRoutes` next to `mountVoiceHttpRoutes`
 
 ### Web client (reference pipe — works, deployable, NOT the phone plan)
+
 - `apps/web/src/lib/calls/live-audio.ts` — WS client + `LiveAudioPlayer` (24 kHz PCM →
   WAV-wrap → `decodeAudioData` → gapless scheduling) + `openMicrophone` (AudioWorklet,
   16 kHz PCM16 frames)
@@ -117,6 +121,7 @@ turn-based routes, and they share the one session.
 Connect: `GET /api/voice/live?callId=<id>` (cookies = session auth; WS or WSS by page scheme).
 
 Server → client:
+
 - binary: one 24 kHz mono PCM16 chunk
 - `{"type":"ready"}`
 - `{"type":"inputTranscript"|"outputTranscript","text":…}`
@@ -126,17 +131,19 @@ Server → client:
   server concern; clients should ride it out or re-attach)
 
 Client → server:
+
 - binary: one 16 kHz mono PCM16 chunk
 - `{"type":"endTurn"}` | `{"type":"interrupt"}` | `{"type":"text","text":…}`
 
-Rejections: HTTP 401/403 before upgrade; close 4000 with a reason string when the call has
+Rejections: for ordinary (non-upgrade) requests, HTTP 401/403 from the middleware; upgrade requests are refused over the socket (4001 unauthorized / 4003 origin, 4000 when the call has
 no live session (answer first) or the overlay param is missing.
 
 ## What is NOT built yet (handoff to `MOBILE-PLAN.md`)
 
-1. **Native mobile transport** (iOS: `AVAudioEngine`/`AVAudioPlayerNode`; Android:
-   `AudioRecord`/`AudioTrack`) speaking exactly this protocol, bound to the existing
-   CallKit/foreground-service lifecycle
+1. **Native mobile transport — iOS built on this branch** (`AVAudioEngine`/
+   `AVAudioPlayerNode`, `apps/mobile/modules/rakazo-live-audio/`, speaking exactly this
+   protocol; simulator evidence partial, see HANDOFF.md audit). **Android not built**
+   (`AudioRecord`/`AudioTrack`, foreground-service lifecycle)
 2. **Mid-call session re-open** when the provider's session cap / `goAway` arrives
    (server-side, persona re-seed + transcript continuity)
 3. **Pipe re-attach on reconnect** (network flap: re-attach to the same call session)

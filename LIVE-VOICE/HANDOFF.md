@@ -23,6 +23,7 @@ execution is NOT shippable, even if the audio path is perfect.
 ## 3. Completed and verified (do not redo)
 
 **Server (committed + deployed as `gemini-live-mobile1`):**
+
 - `apps/api/src/calls/live-session.ts` — session-per-call registry (Map<callId>), single pump consuming the provider session's events, pipe fan-out, `runLiveTurn` for turn-based clients, `liveTranscriptSink` (idempotent thread messages, clientNonce `call:<id>:live-{user,model}:<n>`), `closeLiveForCall`, and `callerOwnsCall` (fixes a real security hole: the route trusts caller-supplied callIds; it now resolves the call-request message's bot against the actor's space before attaching).
 - `apps/api/src/routes/threads.ts` — answerCall opens the session (with the transcript sink); endCall closes it.
 - `apps/api/src/calls/voice-live.ts` — the WS pipe route `/api/voice/live?callId=…` (origin + session auth in middleware; attach after ownership check; binary 16k PCM up, JSON frames down).
@@ -30,10 +31,12 @@ execution is NOT shippable, even if the audio path is perfect.
 - Tests: 142 green in `apps/api/src/calls/` + threads suites. Typecheck clean except 2 pre-existing errors in `packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` (they fail on upstream main — do not "fix").
 
 **iOS client (committed, Xcode build green, 493/493 mobile call tests green):**
+
 - `apps/mobile/modules/rakazo-live-audio/` — the native module: `ios/LiveAudioSession.swift` (AVAudioEngine tap → 16 kHz int16 → socket; socket 24 kHz → AVAudioPlayerNode gapless scheduling; flush on interrupt; NEVER configures the audio session), `ios/RakazoLiveAudioModule.swift` (start/stop + onFrame/onClosed events; emit uses argument labels `event:payload:`; every path returns a status string), `src/LiveAudioModule.ts` + `src/index.ts` (lazy native resolution via try/catch so vitest never loads native code).
 - `apps/mobile/lib/calls/call-session.ts` — pipe starts on call connect, turn-based mic suppressed while a pipe is live, fallback to turn flow on session end, detach on hang-up. The module loads via dynamic `import()` (tests break otherwise).
 
 **Swift/Xcode traps hit and solved (VERIFIED, do not rediscover):**
+
 - `AVAudioInputNode`/`AVAudioMixerNode` have no `.format` — use `outputFormat(forBus: 0)`.
 - `AVAudioConverter`: one-shot is `convert(tato:from:)` (throws), NOT the block form.
 - Player scheduling: `AVAudioTime(sampleTime:atRate:)`, seeded from `player.lastRenderTime` → `playerTime(forNodeTime:)` → `.sampleTime`; flush sets the seed to nil.
@@ -42,6 +45,7 @@ execution is NOT shippable, even if the audio path is perfect.
 ## 4. Committed-but-UNVERIFIED work in progress (Phase 5 contract + adapter)
 
 These commits are on the branch but have NOT been compiled/tested — verify first, fix if needed:
+
 - `adapter-kit`: `LiveToolDeclaration` `{name, description, parameters}`, `LiveToolCall {id, name, arguments}`, session method `respondToolResult(call, result)`, event `{kind:"toolCall", call}`, and `tools?: LiveToolDeclaration[]` on `LiveVoiceRequest`.
 - `packages/adapters/src/providers/voice/gemini-live/gemini-live-voice.ts`: setup frame sends `tools: [{functionDeclarations}]`; tool calls parsed from BOTH `toolCall.functionCalls` and `serverContent.modelTurn.parts[].functionCall`, deduped per session by call id (`seenCalls`); `respondToolResult` sends `toolResponse.functionResponses`.
 
@@ -50,12 +54,14 @@ First action: `cd /home/ubuntu/rakazo-src && npx --yes pnpm@12 --filter @rakazo/
 ## 5. THE REMAINING WORK — dispatcher in `apps/api/src/calls/live-session.ts`
 
 **Read this file first — do NOT grep for it, READ it:** `packages/adapters/src/runs/assembly/run-assembly.ts`, function `assembleRunTurn`. That is where the real `executeTool` is constructed. The parameter type (VERIFIED at `packages/adapter-kit/src/types.ts:828`) is:
+
 ```ts
 executeTool?: (name, args, executionId, route?, observer?) => Promise<unknown>
 ```
 and the call chain (VERIFIED, `packages/adapters/src/runs/executor/executor.ts`): `createRunExecutor(deps)` → `continueRun` → `assembleRunTurn(services, hold)` → `runModelTurn(services, hold, turn)`.
 
 Then implement, in this order:
+
 1. **Declaration set at session open**: build `LiveToolDeclaration[]` from the bot's tool set — start from `builtinAgentTools` (`packages/adapters/src/tools/builtin.tool-definition.ts`, VERIFIED to be the master ConnectorTool list) minus the bot's `disabledBuiltinTools`. Exclude computer/screen and upload tools (cannot complete inside a live turn). Pass to `openLive` in `openLiveForCall`.
 2. **Dispatcher in `pump()`**: on `{kind:"toolCall"}` → execute via the real executeTool from `assembleRunTurn` (scoped to the call owner's actor/bot), answer with `session.respondToolResult(call, JSON.stringify(result))`. Tool errors return a structured error string into the session (the model speaks a graceful failure), never drop the call.
 3. **Approvals**: interactive approval cards cannot block a voice turn. Approved design (from `LIVE-VOICE/MOBILE-PLAN.md` §Phase 5): the session speaks the approval prompt, holds a bounded window, any `interrupt` cancels, silence approves. Destructive/high-risk tools keep an interactive veto — flag which tools, don't decide alone.
@@ -63,18 +69,22 @@ Then implement, in this order:
 5. **Tests** (`apps/api/src/calls/live-session.test.ts` style): declaration shape, dispatch once, approval-cancel, error path, no cross-account reach.
 
 ## 6. Then (owner's explicit sequence)
+
 1. Build + deploy the image; run a real iOS duplex call with a tool-backed action and observe: declaration, single dispatch, approval, spoken result, thread history.
 2. Multi-agent code review: spawn review subagents WITH web search, explicitly instructed to weight sources from the **past 4 months only**. Iterate until no errors remain.
 3. Then (and only then) the 5-layer audit in `LIVE-VOICE/PR-GATE.md` and the single PR to `elie222/rakazo` — with the owner's explicit approval. There is currently a CLOSED PR (#7654); never re-open or re-send anything upstream without approval.
 4. Android parity (`RakazoCallService`) is explicitly OUT of scope for now — iOS only.
 
 ## 7. Known good state to return to
+
 If anything is broken irrecoverably: the branch is fully pushed; `LIVE-VOICE/` holds the architecture, mobile plan, testing matrix, operations, and PR gate docs that this handoff references. The deployed server image `gemini-live-mobile1` on the VPS is the last known-good container. Xcode builds from the Mac were green at commit `1e58fe9fb` (call wiring) plus the unverified adapter work above.
+
 ## 2026-12-05 session state
 
 Deployed image: `gemini-live-mobile8` (health ok). Branch `gemini-live-voice` at `e8b2a72f5`.
 
 Done and verified on the device:
+
 - "Ring without CallKit" row in Settings -> Voice (screenshots 07/08).
 - Server: `threads/startCall` opens the live session for a caller-initiated call and
   returns in ~375 ms (was 15 s). Mobile and web composers join that session.
@@ -83,6 +93,7 @@ Done and verified on the device:
 - `pnpm checks` green; web 2965, api calls 396, mobile calls 267, adapters tools 453 pass.
 
 Not working yet (next step):
+
 - The phone's Call pill reaches the server but no call card appears on screen, and no
   alert is shown. Suspect an early silent return after the RPC in
   `apps/mobile/lib/thread/thread-voice.ts` (`stillHere()`, or `startCall` returning
@@ -91,6 +102,7 @@ Not working yet (next step):
   wire carries no speaker identity, and `callRequestRefusal` still refuses group chats.
 
 Fixed on the way (each was a real defect found by this session):
+
 - Two tool declarations declared an array parameter with no `items`, which made Gemini
   Live reject the whole call setup with code 1007. Description-only arrays now name their
   item type.
@@ -125,11 +137,13 @@ failure is an assertion, not a Swift error.
 `-[AVAudioEngine connect:to:format:]` from `LiveAudioSession.start()`.
 
 The simulator's audio graph refuses non-native formats at every step:
+
 1. converter inside the tap -> fatal `_AVAE_Check`
 2. tap requested at 16 kHz Int16 -> "Failed to create tap due to format mismatch"
 3. connect at 16 kHz Int16 -> fatal exception
 
 Two candidate fixes, both unverified:
+
 - connect with `format: nil` so the engine negotiates, and convert our side from the
   node's native format; or
 - keep the mixer node but connect with nil and read the mixer's actual output format,
@@ -159,6 +173,7 @@ Deployed: `gemini-live-mobile11` (group-aware sessions, meeting fan-out, call-or
 schema). `mobile12` (attachment logging) building at time of writing.
 
 Implemented and tested:
+
 - `ChatGroupMember.callRank` (1 = highest, unique per group) + `callRole`, backfilled
   by join order; validated 1..n no gaps on save; mobile group settings has a Call order
   section (rank + role per member, move up/down).
@@ -172,6 +187,7 @@ Implemented and tested:
   per bot. Web group entry point not yet wired (header button is bot-only).
 
 Audio findings, in order:
+
 1. Converter in the tap -> fatal assertion on the realtime thread.
 2. Tap forced to 16 kHz Int16 -> "Failed to create tap due to format mismatch".
 3. Connect forced to 16 kHz Int16 -> fatal exception.
@@ -188,9 +204,10 @@ Storage, 2026-12-07: local free ~13 GB after deleting Xcode DerivedData (kept
 ## 2026-12-07 (later): duplex pipe attached and running on the simulator
 
 Deployed: `gemini-live-mobile17`. One-to-one calls attach and run on the simulator,
-with audio frames flowing both ways at the socket level. Whether spoken words are
-cleanly transcribed and answered was **not** demonstrated this session (see the
-final section) — do not treat the up-path as proven.
+with the pipe attached and mic frames sending (first-send logged device-side). No
+retained log demonstrates down-path audio played on the device, or speech understood
+by the provider: zero user transcripts were persisted across the mobile17 calls in
+the independent audit. Do not treat either direction as proven (see final section).
 
 Failures found and fixed, in the order they were peeled:
 
@@ -225,10 +242,16 @@ Failures found and fixed, in the order they were peeled:
    events now. Watch server logs for `socket.on is not a function` after deploys.
 
 Evidence on the simulator (pid 31274 binary, mobile17): attach logged, engine
-running, capture peak audible, no conversion/socket failures; the model's greeting
-reached the thread as live fragments ("what's up", "how can i help?"). Acoustic
-speech injection through the Mac's speakers is the remaining proof for the up-path
-(it was inaudible while the Mac output was muted at volume 0; retest unmuted).
+running, capture flowing (first call silent, peak 0.0000; audible peaks in calls
+2–3), no conversion failures, and one spurious device-side `socket failed` log on
+every hang-up (the pending receive failing after our own cancel; provider close
+1000 server-side is real). Model greeting fragments reached the thread **before
+the pipe attached** (persisted server-side, independent of the phone pipe), so
+they are not down-path evidence; a turn-based `/api/voice/speak` greeting also
+plays during negotiation and confounds any audible greeting. Acoustic speech
+injection through the Mac's speakers was the remaining proof attempt for the
+up-path; it was inaudible while the Mac output was muted at volume 0, and the
+one unmuted run was aborted by the owner (see final section hard rule).
 Diagnostics worth keeping: capture-format and negotiation logs, first-buffer peak,
 first audible buffer, first send.
 
@@ -244,21 +267,46 @@ by the session that wrote the code, pending that audit.
 
 State at handoff:
 
-- Branch `gemini-live-voice` at `9ab6c0779`, pushed, even with origin. No upstream PR
-  (owner approval required before any PR; see PR-GATE.md).
+- Branch `gemini-live-voice` pushed and even with origin when this was written (see
+  `git log`). No upstream PR (owner approval required before any PR; see PR-GATE.md).
 - Server deployed: `gemini-live-mobile17` (from `1d8673d97`; the frame-handler fix).
   Earlier tags were pruned from the VPS; rebuild from `rakazo-src` to roll back.
-- Simulator binary includes the diagnostic logging up to `9ab6c0779`. `pnpm checks`
-  211/211; api and mobile typechecks clean; targeted suites green (api calls,
-  voice-live, mobile call session incl. the new pipe-starting test, web api-proxy).
+- Simulator binary includes the diagnostic logging through the capture-level commit.
+  `pnpm checks` 211/211; api and mobile typechecks clean; targeted suites green
+  (api calls 150, voice-live, mobile call session incl. the new pipe-starting test,
+  web api-proxy). All re-run by the independent audit at the then-HEAD.
 
-Observed on the simulator this session (device logs, screenshots in `.sim-shots/`,
-server logs): pipe attach (server log), engine running, capture flowing with
-audible peaks, converted frames sending, the model's greeting arriving as live
-thread fragments, clean hang-up (close 1000), no crashes on the final binary.
-**Not observed:** a transcript of injected speech, or a bot reply to it. The
-up-path therefore remains undemonstrated; frames reaching Gemini is not the same
-as Gemini understanding them.
+Independently corroborated by that audit: pipe attach (3 server lines + matching
+device connect/engine/sending lines), engine running, first mic chunk sent per
+call, provider close 1000 ×3, and **zero user transcripts persisted** for those
+calls. **Not corroborated:** down-path playback on the device, up-path speech
+understanding, periodic capture-level logs (none in the retained log for the
+final short call). Frames reaching Gemini is not the same as Gemini
+understanding them, and greeting fragments prove neither direction.
+
+Known issues from the independent audit (2026-12-07; not yet fixed):
+
+1. **Moderate — hang-up during pipe negotiation cannot stop the pipe; the mic
+   stays hot.** Native session is assigned only after `start()` returns
+   (`RakazoLiveAudioModule.swift:49-52`); `stop()` no-ops before that (:65-68),
+   negotiation sleeps uninterruptibly for seconds, and a late start resolution
+   only removes JS listeners (`call-session.ts:454-455`). Provider close is not
+   forwarded to pipes, so nothing terminates the client pipe.
+2. **Moderate-low — a failed final start leaks the attached socket.** The module
+   error path nils `onFrame` without `session.stop()`
+   (`RakazoLiveAudioModule.swift:53-62`) although the socket was resumed earlier
+   (`LiveAudioSession.swift:140-144`).
+3. Low — invalid-format `continue` after a rebuild sends the next attempt into
+   `configureCapture` with an invalid format and stale converter
+   (`LiveAudioSession.swift:152,173-174`).
+4. Low — `buildGraph` catch abandons a candidate whose `start()` threw without
+   `stop()` (`LiveAudioSession.swift:252-258`); spurious `socket failed` log on
+   every intentional hang-up (`LiveAudioSession.swift:268,550-553`); stale
+   cross-call frame/close callbacks can mutate a newer call's pipe state
+   (`call-session.ts:431-459`, `RakazoLiveAudioModule.swift:21-24`); the 10 s
+   upgrade-reject timer (`index.ts:54-58`) can race a legitimately slow upgrade.
+5. `closing` (provider session-cap) is forwarded by the pump but ignored by the
+   mobile JS handler (`call-session.ts:431-443`); no demonstrated continuation.
 
 **Hard rule learned the expensive way: never raise the Mac's volume or play audio
 through its speakers without the owner's explicit permission.** Acoustic injection
