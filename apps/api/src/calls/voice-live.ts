@@ -6,7 +6,7 @@ import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
-import { attachLivePipe, callerOwnsCall } from "./live-session.js";
+import { attachLivePipe, callerOwnsCall, liveSessionsForCall } from "./live-session.js";
 import type { VoiceDeps } from "./voice.js";
 
 const LIVE_SAMPLE_RATE = 16000;
@@ -61,55 +61,103 @@ async function liveEvents(
   }
   const actor = await authenticate(c);
   if (!actor) return refusalEvents("Unauthorized", 4001);
-  const callId = new URL(c.req.raw.url).searchParams.get("callId")?.trim().slice(0, 200);
+  const params = new URL(c.req.raw.url).searchParams;
+  const callId = params.get("callId")?.trim().slice(0, 200);
   if (!callId) return refusalEvents("A live call needs its call id.", 4000);
-  // The call id is caller-supplied, so it must be proven to be theirs: the session registry
-  // is keyed by call id alone, and guessing one must not admit a foreign pipe.
-  if (!(await callerOwnsCall(deps, actor, callId))) {
-    return refusalEvents("This call is not yours.", 4001);
+  const requestedBotId = params.get("botId")?.trim().slice(0, 200) || undefined;
+  // The call id is caller-supplied, so it must be proven to be theirs. A session opened by
+  // this caller is proof on its own; a call that has no session yet falls back to the
+  // call-request row a bot-initiated call leaves behind.
+  const handles = liveSessionsForCall(callId, actor).filter(
+    (handle) => !requestedBotId || handle.botId === requestedBotId,
+  );
+  if (!handles.length) {
+    return (await callerOwnsCall(deps, actor, callId))
+      ? refusalEvents("This call has no live voice session. Answer the call first.", 4000)
+      : refusalEvents("This call is not yours.", 4001);
   }
+  const groupCall = handles.length > 1;
   return {
     onOpen(_event, ws) {
-      const attached = attachLivePipe(callId, botId, (frame) => {
-        if (ws.readyState !== 1) return;
-        if (frame.kind === "audio") {
-          const bytes = new Uint8Array(frame.pcm.byteLength);
-          bytes.set(frame.pcm);
-          ws.send(bytes.buffer as ArrayBuffer);
-          return;
-        }
-        ws.send(
-          JSON.stringify({ type: frame.kind, text: "text" in frame ? frame.text : undefined }),
-        );
+      const attached = handles.flatMap((handle) => {
+        const pipe = attachLivePipe(callId, handle.botId, (frame) => {
+          if (ws.readyState !== 1) return;
+          if (frame.kind === "audio") {
+            if (!groupCall) {
+              const bytes = new Uint8Array(frame.pcm.byteLength);
+              bytes.set(frame.pcm);
+              ws.send(bytes.buffer as ArrayBuffer);
+            } else {
+              // Several bots share one socket, so their audio arrives tagged.
+              ws.send(
+                JSON.stringify({
+                  type: "audio",
+                  botId: handle.botId,
+                  data: Buffer.from(frame.pcm).toString("base64"),
+                }),
+              );
+            }
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              type: frame.kind,
+              botId: handle.botId,
+              text: "text" in frame ? frame.text : undefined,
+            }),
+          );
+        });
+        return pipe
+          ? [{ ...pipe, botId: handle.botId, provider: handle.provider, voiceId: handle.voiceId }]
+          : [];
       });
-      if (!attached) {
+      if (!attached.length) {
         ws.close(4000, "This call has no live voice session. Answer the call first.");
         return;
       }
-      const { session, detached } = attached;
-      ws.send(JSON.stringify({ type: "ready" }));
+      for (const handle of attached) {
+        ws.send(
+          JSON.stringify({
+            type: "ready",
+            botId: handle.botId,
+            provider: handle.provider,
+            voiceId: handle.voiceId,
+          }),
+        );
+      }
+      const sessions = attached.map((handle) => handle.session);
+      const detachAll = () => {
+        for (const handle of attached) handle.detached();
+      };
       const socket = ws as unknown as {
         on(event: string, listener: (event: { data?: unknown }) => void): void;
       };
       socket.on("message", (event) => {
         const data = event.data;
         if (data instanceof Uint8Array) {
-          session.sendAudio({ pcm: data, sampleRate: LIVE_SAMPLE_RATE });
+          // Everyone on the call hears the caller, so these frames go to every session.
+          for (const session of sessions) {
+            session.sendAudio({ pcm: data, sampleRate: LIVE_SAMPLE_RATE });
+          }
           return;
         }
         if (data instanceof ArrayBuffer) {
-          session.sendAudio({ pcm: new Uint8Array(data), sampleRate: LIVE_SAMPLE_RATE });
+          for (const session of sessions) {
+            session.sendAudio({ pcm: new Uint8Array(data), sampleRate: LIVE_SAMPLE_RATE });
+          }
           return;
         }
         if (typeof data !== "string") return;
         const frame = parseClientFrame(data);
         if (!frame) return;
-        if (frame.type === "endTurn") session.endTurn();
-        if (frame.type === "interrupt") session.interrupt();
-        if (frame.type === "text") session.sendText(frame.text);
+        for (const session of sessions) {
+          if (frame.type === "endTurn") session.endTurn();
+          else if (frame.type === "interrupt") session.interrupt();
+          else session.sendText(frame.text);
+        }
       });
-      socket.on("close", detached);
-      socket.on("error", detached);
+      socket.on("close", detachAll);
+      socket.on("error", detachAll);
     },
     onMessage() {
       // Frames are handled on the socket itself, so this never runs.

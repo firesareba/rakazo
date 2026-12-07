@@ -16,10 +16,11 @@ import {
   CALL_CLIENT_NONCE_PREFIX,
   ClientError,
   callClientNonce,
+  displayName,
   expandSkillReferencesInPrompt,
   QUEUE_HOLDING_RUN_STATUSES,
 } from "@rakazo/core";
-import type { Prisma } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   AnswerTooLongError,
   answerToolQuestion,
@@ -34,6 +35,7 @@ import {
   touchGroupUpdatedAt,
   withTransactionRetry,
 } from "@rakazo/db";
+import { bestEffort } from "@rakazo/logging";
 import { HANG_UP_PROMPT } from "../bots/hidden-turns.prompt.js";
 import { assertTeachingSendAllowed } from "../bots/taught-skills.js";
 import { closeLiveForCall, liveTranscriptSink, openLiveForCall } from "../calls/live-session.js";
@@ -83,6 +85,33 @@ export function callMarkerClientNonce(callId: string): string {
 
 /** A send with routines that already has runs saved under its nonce. */
 class SavedSubmission extends Error {}
+
+/** The group's members in the order they hold the floor, highest first. */
+function inCallOrder(
+  members: Array<{ botId: string; name: string; callRank: number | null; callRole: string }>,
+) {
+  return [...members]
+    .sort((left, right) => (left.callRank ?? Infinity) - (right.callRank ?? Infinity))
+    .map((member, index) => ({
+      botId: member.botId,
+      name: member.name,
+      // A member with no rank speaks last, in the order it was added.
+      callRank: member.callRank ?? index + 1,
+      callRole: member.callRole,
+    }));
+}
+
+/** The caller's own name, so a bot can address them rather than "the user". */
+async function callCallerName(deps: { prisma: PrismaClient }, actor: Actor) {
+  const user = await bestEffort(
+    "reading the caller's name for a group call",
+    deps.prisma.user?.findFirst({
+      where: { id: actor.userId },
+      select: { name: true, email: true },
+    }),
+  );
+  return displayName(user?.name ?? "", user?.email ?? "") || undefined;
+}
 
 function calendarDevice(
   { actor, nativeSessionId }: { actor: Actor; nativeSessionId?: string },
@@ -477,25 +506,42 @@ export function threadsRoutes(ctx: RouterContext) {
       // still rings from a run turn; this is the call started from the other side.
       startCall: callsEnabled.threads.startCall.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
-        if (target.kind !== "bot") throw new IsolationError();
+        // A one-to-one chat is a call with one participant, in that bot's own brief.
+        const participants =
+          target.kind === "bot"
+            ? [{ botId: target.botId, name: target.bot.name, callRank: 1, callRole: "" }]
+            : inCallOrder(target.members);
         const callId = randomUUID();
-        const started = await openLiveForCall(deps, context.actor, {
-          callId,
-          botId: target.botId,
-          threadId: target.threadId,
-          runTools: deps.runTools,
-          sink: liveTranscriptSink(
-            deps,
-            {
-              spaceId: context.actor.spaceId,
-              threadId: target.threadId,
-              botId: target.botId,
-              userId: context.actor.userId,
-            },
+        for (const participant of participants) {
+          const opened = await openLiveForCall(deps, context.actor, {
             callId,
-          ),
-        });
-        if (!started.ok) throw new ORPCError("BAD_REQUEST", { message: started.refusal });
+            botId: participant.botId,
+            threadId: target.threadId,
+            runTools: deps.runTools,
+            sink: liveTranscriptSink(
+              deps,
+              {
+                spaceId: context.actor.spaceId,
+                threadId: target.threadId,
+                botId: participant.botId,
+                userId: context.actor.userId,
+              },
+              callId,
+            ),
+            meeting:
+              participants.length > 1
+                ? {
+                    self: participant,
+                    groupName: target.kind === "group" ? target.groupName : undefined,
+                    others: participants.filter((other) => other.botId !== participant.botId),
+                    callerName: await callCallerName(deps, context.actor),
+                  }
+                : undefined,
+          });
+          // The first session that cannot open ends the call: a call nobody can hear is
+          // worse than a call that did not start, and the reason is the caller's to act on.
+          if (!opened.ok) throw new ORPCError("BAD_REQUEST", { message: opened.refusal });
+        }
         return { callId, live: true };
       }),
       answerCall: callsEnabled.threads.answerCall.handler(async ({ context, input }) => {

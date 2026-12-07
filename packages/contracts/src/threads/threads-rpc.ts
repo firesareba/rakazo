@@ -164,9 +164,12 @@ export const threadsRpc = {
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
-    /** The user called the bot: returns the call to join, with its live session already open. */
+    /**
+     * The user called: returns the call to join, with its live session already open. In a
+     * group chat every member's session opens, in the group's call order.
+     */
     startCall: oc
-      .input(botId.safeExtend({}))
+      .input(z.object({ botId: Id.optional(), groupId: Id.optional() }))
       .output(z.object({ callId: z.string(), live: z.boolean() })),
     /** The user picked up the bot's call: returns what the bot opens with. */
     answerCall: oc

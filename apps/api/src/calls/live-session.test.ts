@@ -255,6 +255,65 @@ describe("attachLivePipe", () => {
     await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("hi"));
     void first;
   });
+
+  it("tells the other participants what was said, once", async () => {
+    const forge = scriptedSession();
+    const sage = scriptedSession();
+    liveProvider(vi.fn().mockResolvedValueOnce(forge.session).mockResolvedValueOnce(sage.session));
+    const forgeSink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
+    const sageSink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
+    const forgeParticipant = {
+      botId: "bot-forge",
+      name: "Forge",
+      callRank: 1,
+      callRole: "Head of engineering",
+    };
+    const sageParticipant = {
+      botId: "bot-sage",
+      name: "Sage",
+      callRank: 2,
+      callRole: "Head of research",
+    };
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-forge",
+      callId: "call-group",
+      sink: forgeSink,
+      meeting: {
+        self: forgeParticipant,
+        groupName: "Engineering",
+        others: [sageParticipant],
+      },
+    });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-sage",
+      callId: "call-group",
+      sink: sageSink,
+      meeting: {
+        self: sageParticipant,
+        groupName: "Engineering",
+        others: [forgeParticipant],
+      },
+    });
+
+    forge.emit({ kind: "outputTranscript", text: "The bridge is ready." });
+    await vi.waitFor(() =>
+      expect(sage.session.texts).toContain("[Forge, Head of engineering]: The bridge is ready."),
+    );
+
+    // Both sessions hear the caller; the words are persisted and forwarded once.
+    forge.emit({ kind: "inputTranscript", text: "What ships Friday?" });
+    sage.emit({ kind: "inputTranscript", text: "What ships Friday?" });
+    await vi.waitFor(() =>
+      expect(
+        forgeSink.persistUserTurn.mock.calls.length + sageSink.persistUserTurn.mock.calls.length,
+      ).toBe(1),
+    );
+    await vi.waitFor(() => expect(sage.session.texts).toContain("[Caller]: What ships Friday?"));
+    expect(sageSink.persistUserTurn).not.toHaveBeenCalled();
+    expect(
+      sage.session.texts.filter((text) => text === "[Caller]: What ships Friday?"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("runLiveTurn", () => {
@@ -406,7 +465,7 @@ describe("liveTranscriptSink", () => {
     expect(created[1]).toMatchObject({
       role: "bot",
       botId: "bot-1",
-      clientNonce: "call:call-8:live-model:2",
+      clientNonce: "call:call-8:bot-1:live-model:2",
       blocks: [{ kind: "text", text: "first reply" }],
     });
     expect(notify).toHaveBeenCalledTimes(2);

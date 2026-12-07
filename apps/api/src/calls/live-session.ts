@@ -53,7 +53,12 @@ export function liveTranscriptSink(
   const write = async (role: "user" | "model", text: string) => {
     turn += 1;
     const side = role === "user" ? "user" : "model";
-    const clientNonce = `call:${callId}:live-${side}:${turn}`;
+    // The caller's words are one message however many sessions heard them; each bot's own
+    // words are its own, so a group call never loses the second bot's first reply here.
+    const clientNonce =
+      role === "user"
+        ? `call:${callId}:live-user:${turn}`
+        : `call:${callId}:${target.botId}:live-model:${turn}`;
     try {
       const seq = await deps.prisma.$transaction(async (tx) => {
         const message = await createThreadMessageInTransaction(tx, {
@@ -107,6 +112,9 @@ interface LiveCallSession {
   /** Who answered the call and where: every tool call the session makes runs in this scope. */
   actor: { userId: string; spaceId: string };
   botId: string;
+  botName: string;
+  callRank?: number;
+  callRole?: string;
   threadId: string;
   /** The tools this call's session was declared, when the deployment can run them. */
   tools?: LiveCallTools;
@@ -227,7 +235,7 @@ async function openLiveSession(
       apiKey: target.apiKey,
       voiceId: target.voiceId,
       model: target.cred.speechModel || undefined,
-      systemInstruction: input.botId ? await botInstructions(deps, actor, input.botId) : undefined,
+      systemInstruction: await liveSystemInstruction(deps, actor, input),
       tools: tools?.declarations,
       signal: controller.signal,
     },
@@ -244,6 +252,9 @@ async function openLiveSession(
     controller,
     actor: { userId: actor.userId, spaceId: actor.spaceId },
     botId: input.botId ?? "",
+    botName: input.meeting?.self.name ?? input.botId ?? "",
+    callRank: input.meeting?.self.callRank,
+    callRole: input.meeting?.self.callRole,
     threadId: input.threadId ?? "",
     tools,
   };
@@ -262,9 +273,18 @@ async function declaredTools(
 ): Promise<LiveCallTools | undefined> {
   const thread = await deps.prisma.thread.findFirst({
     where: { id: threadId, spaceId: actor.spaceId },
-    select: { id: true, botId: true },
+    select: {
+      id: true,
+      botId: true,
+      group: { select: { members: { where: { botId }, select: { botId: true } } } },
+    },
   });
-  if (!thread || thread.botId !== botId) return undefined;
+  if (!thread) return undefined;
+  // A one-to-one thread belongs to its bot; a group thread belongs to every member.
+  const isParticipant = thread.botId
+    ? thread.botId === botId
+    : (thread.group?.members.length ?? 0) > 0;
+  if (!isParticipant) return undefined;
   const declarations = await runtime.declarations({ botId, spaceId: actor.spaceId });
   if (!declarations.length) return undefined;
   return {
@@ -374,6 +394,33 @@ export async function callerOwnsCall(
   return Boolean(bot);
 }
 
+/** One participant's open session on a call, as a pipe route needs it. */
+export interface LiveCallHandle {
+  botId: string;
+  provider: string;
+  voiceId: string;
+}
+
+/**
+ * Every open session on a call that belongs to this caller. A group call holds one per
+ * participant; a one-to-one call holds one. The pipe route fans the caller's microphone
+ * to all of them, so each participant hears the same room.
+ */
+export function liveSessionsForCall(
+  callId: string,
+  actor: { userId: string; spaceId: string },
+): LiveCallHandle[] {
+  return [...sessions.values()]
+    .filter(
+      (entry) =>
+        entry.callId === callId &&
+        !entry.closed &&
+        entry.actor.userId === actor.userId &&
+        entry.actor.spaceId === actor.spaceId,
+    )
+    .map((entry) => ({ botId: entry.botId, provider: entry.provider, voiceId: entry.voiceId }));
+}
+
 /** The call's session, for callers that only need to check it exists. */
 export function liveSessionFor(callId: string, botId?: string): LiveVoiceSession | undefined {
   const entry = botId
@@ -463,6 +510,46 @@ export async function runLiveTurn(
  * The single consumer of the session's events: persists the transcript turns and fans spoken
  * audio to the attached pipes. One pump per session, so the provider never sees two readers.
  */
+/** The other sessions on this call: everyone a finished turn has to be told to. */
+function otherSessions(entry: LiveCallSession): LiveCallSession[] {
+  return [...sessions.values()].filter(
+    (other) => other.callId === entry.callId && other.botId !== entry.botId && !other.closed,
+  );
+}
+
+/**
+ * The caller's words as the last session heard them. Every session hears the same
+ * microphone, so the same sentence arrives once per participant: the first to transcribe
+ * it owns persisting and forwarding it, and the rest stay quiet about it.
+ */
+const callerTurnsHeard = new Map<string, { botId: string; at: number }>();
+
+function claimCallerTurn(entry: LiveCallSession, text: string): boolean {
+  const normalized = text.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 200);
+  if (!normalized) return false;
+  const key = `${entry.callId}:${normalized}`;
+  const now = Date.now();
+  const seen = callerTurnsHeard.get(key);
+  if (seen && seen.botId !== entry.botId && now - seen.at < 5_000) return false;
+  callerTurnsHeard.set(key, { botId: entry.botId, at: now });
+  if (callerTurnsHeard.size > 200) {
+    for (const [candidate, heard] of callerTurnsHeard) {
+      if (now - heard.at >= 5_000) callerTurnsHeard.delete(candidate);
+    }
+  }
+  return true;
+}
+
+/** Tells the other participants what was just said, in the words they will hear it in. */
+function tellOtherSessions(entry: LiveCallSession, line: string): void {
+  for (const other of otherSessions(entry)) {
+    void bestEffort(
+      `telling ${other.botName} what was said on the call`,
+      Promise.resolve().then(() => other.session.sendText(line)),
+    );
+  }
+}
+
 async function pump(entry: LiveCallSession): Promise<void> {
   try {
     for await (const event of entry.session.events()) {
@@ -470,20 +557,28 @@ async function pump(entry: LiveCallSession): Promise<void> {
         case "audio":
           for (const pipe of [...entry.pipes]) pipe({ kind: "audio", pcm: event.pcm });
           break;
-        case "inputTranscript":
+        case "inputTranscript": {
           for (const pipe of [...entry.pipes]) pipe({ kind: "inputTranscript", text: event.text });
-          await bestEffort(
-            "persisting the live transcript",
-            entry.sink?.persistUserTurn(event.text),
-          );
+          // One participant owns the caller's words; the others have only heard the same mic.
+          if (claimCallerTurn(entry, event.text)) {
+            await bestEffort(
+              "persisting the live transcript",
+              entry.sink?.persistUserTurn(event.text),
+            );
+            tellOtherSessions(entry, `[Caller]: ${event.text}`);
+          }
           break;
-        case "outputTranscript":
+        }
+        case "outputTranscript": {
           for (const pipe of [...entry.pipes]) pipe({ kind: "outputTranscript", text: event.text });
           await bestEffort(
             "persisting the live transcript",
             entry.sink?.persistModelTurn(event.text),
           );
+          const role = entry.callRole ? `, ${entry.callRole}` : "";
+          tellOtherSessions(entry, `[${entry.botName}${role}]: ${event.text}`);
           break;
+        }
         case "closing":
           for (const pipe of [...entry.pipes]) pipe({ kind: "closing" });
           break;
@@ -497,7 +592,8 @@ async function pump(entry: LiveCallSession): Promise<void> {
           dispatchLiveToolCall(entry, event.call);
           break;
         case "closed":
-          closeLiveForCall(entry.callId);
+          // One participant's session ending leaves the rest of the call speaking.
+          closeLiveSession(entry);
           break;
         default:
           break;
@@ -505,7 +601,7 @@ async function pump(entry: LiveCallSession): Promise<void> {
     }
   } catch (error) {
     getLogger().warn("the live voice session ended", { error, callId: entry.callId });
-    closeLiveForCall(entry.callId);
+    closeLiveSession(entry);
   }
 }
 
