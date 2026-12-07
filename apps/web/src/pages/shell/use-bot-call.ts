@@ -1,4 +1,4 @@
-import type { Bot, VoiceStatus } from "@rakazo/contracts";
+import type { Bot, Group, VoiceStatus } from "@rakazo/contracts";
 import { errorText } from "@rakazo/i18n/user-error";
 import { setCallMinimized, startCall, useCallSession } from "../../lib/calls/call-session";
 import { rpc } from "../../lib/query/rpc";
@@ -40,13 +40,47 @@ export function useBotCall({
       onCallError(errorText(error, "Could not start the call."));
     }
   }
+  /** Calls the whole group: every member's session opens, highest rank first. */
+  async function callGroup(group: Group) {
+    if (!phoneCallsEnabled) return;
+    if (!voiceStatus?.ready) {
+      openVoiceSettings();
+      return;
+    }
+    const representative = [...group.members].sort(
+      (left, right) => (left.callRank ?? Infinity) - (right.callRank ?? Infinity),
+    )[0];
+    if (!representative) return;
+    try {
+      const opened = await rpc.threads.startCall({ groupId: group.id });
+      startCall({
+        botId: representative.botId,
+        groupId: group.id,
+        botName: group.name,
+        botColor: representative.color,
+        botAvatarSet: representative.avatarSet,
+        transcribe: voiceStatus ? Boolean(voiceStatus.transcribe) : undefined,
+        opened: { callId: opened.callId },
+      });
+    } catch (error) {
+      onCallError(errorText(error, "Could not start the call."));
+    }
+  }
   /** Returns to the call with this bot when there is one, or starts it. */
   function openCall(bot: Bot) {
-    if (call?.botId === bot.id) {
+    if (call?.botId === bot.id && !call.groupId) {
       setCallMinimized(false);
       return;
     }
     void callBot(bot);
   }
-  return { call, callBot, openCall };
+  /** Returns to the call with this group when there is one, or starts it. */
+  function openGroupCall(group: Group) {
+    if (call?.groupId === group.id) {
+      setCallMinimized(false);
+      return;
+    }
+    void callGroup(group);
+  }
+  return { call, callBot, openCall, callGroup, openGroupCall };
 }

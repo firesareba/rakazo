@@ -47,6 +47,8 @@ type CallPhase = "ringing" | "listening" | "thinking" | "speaking";
 
 export interface CallState {
   botId: string;
+  /** The group this call belongs to, when it is a group call. */
+  groupId?: string;
   /** The call's own id: the live session and its pipe both belong to it. */
   callId: string;
   botName: string;
@@ -167,6 +169,7 @@ function set(patch: Partial<CallState>) {
 
 export function startCall(call: {
   botId: string;
+  groupId?: string;
   botName: string;
   botColor?: string;
   botAvatarSet?: BotAvatarSet;
@@ -195,6 +198,7 @@ export function startCall(call: {
   finishedRunIds.clear();
   state = {
     botId: call.botId,
+    groupId: call.groupId,
     callId,
     botName: call.botName,
     botColor: call.botColor ?? "",
@@ -245,7 +249,7 @@ export function startCall(call: {
       set({ caption: heard.error });
     }
   });
-  watchThread(call.botId);
+  watchThread(call.groupId ? { groupId: call.groupId } : { botId: call.botId });
   emit();
   const ringing = new AbortController();
   pickup = ringing;
@@ -283,7 +287,7 @@ export function endCall(): void {
   // A caller hang-up closes the call server-side, which files the marker and the wrap-up
   // run. The bot's own end_call already did that, so only tell the server when it did not.
   if (state && !botEndedCall) {
-    const { botId, connectedAt } = state;
+    const { botId, groupId, connectedAt } = state;
     const closingCallId = callId;
     const epoch = sessionEpoch;
     const durationSeconds =
@@ -291,7 +295,7 @@ export function endCall(): void {
     const closeServerCall = async () => {
       if (epoch !== sessionEpoch) return;
       await rpc.threads.endCall({
-        botId,
+        ...(groupId ? { groupId } : { botId }),
         callId: closingCallId,
         ...(durationSeconds === undefined ? {} : { durationSeconds }),
       });
@@ -457,22 +461,19 @@ export function setCallMinimized(minimized: boolean): void {
   set({ minimized });
 }
 
-/** Live feed for the bot on the call, independent of whichever thread is on screen. */
-function watchThread(botId: string) {
+/** Live feed for the chat on the call, independent of whichever thread is on screen. */
+function watchThread(target: { botId: string } | { groupId: string }) {
   const controller = new AbortController();
   const avatarSource = newLogoAvatarActivitySource();
   const feedCallId = callId;
   let requestEpoch = 0;
   let acceptedEpoch = 0;
   const isCurrent = () =>
-    feed?.controller === controller &&
-    !controller.signal.aborted &&
-    callId === feedCallId &&
-    state?.botId === botId;
+    feed?.controller === controller && !controller.signal.aborted && callId === feedCallId;
   const load = async () => {
     if (!isCurrent()) return null;
     const request = ++requestEpoch;
-    const next = await rpc.threads.get({ botId }, { signal: controller.signal });
+    const next = await rpc.threads.get(target, { signal: controller.signal });
     if (!isCurrent()) return null;
     if (request < acceptedEpoch) return thread;
     if (thread?.threadId === next.threadId && thread.cursor > next.cursor) return thread;
@@ -503,13 +504,13 @@ function watchThread(botId: string) {
     signal: controller.signal,
     loadInitial: loadOrEnd,
     loadHead: () =>
-      rpc.threads.head({ botId }, { signal: controller.signal }).catch(endOnUnauthorized),
+      rpc.threads.head(target, { signal: controller.signal }).catch(endOnUnauthorized),
     refresh: loadOrEnd,
     currentSnapshot: () => thread,
     subscribe: async (cursor, signal) =>
       endOnUnauthorizedEvents(
         await openLogoAvatarActivityFeed(avatarSource, thread, cursor, signal, () =>
-          rpc.threads.subscribe({ botId, cursor }, { signal }),
+          rpc.threads.subscribe({ ...target, cursor }, { signal }),
         ).catch(endOnUnauthorized),
       ),
     beforeEvent: (event) => webLogoAvatarActivity.apply(avatarSource, event),

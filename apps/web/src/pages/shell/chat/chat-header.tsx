@@ -27,6 +27,7 @@ export function ChatHeader({
   onOpenNavigation,
   onTogglePanel,
   onCall,
+  onGroupCall,
 }: {
   inGroup: boolean;
   active: Bot | undefined;
@@ -41,6 +42,8 @@ export function ChatHeader({
   onOpenNavigation: () => void;
   onTogglePanel: () => void;
   onCall: (bot: Bot) => void;
+  /** Starts a call with the whole group, when the header is showing one. */
+  onGroupCall?: (group: Group) => void;
 }) {
   const { t } = useLingui();
   const referral = useBilling().status?.referral;
@@ -99,14 +102,16 @@ export function ChatHeader({
         <div />
       )}
       <div className="flex items-center justify-self-end gap-2">
-        {phoneCallsEnabled && !inGroup && active ? (
+        {phoneCallsEnabled && (inGroup ? Boolean(onGroupCall && activeGroup) : Boolean(active)) ? (
           <IconTooltip label={inCall ? t`Open call` : t`Call`}>
             <Button
               variant="floating"
               size="icon-lg"
               data-testid="call-button"
               aria-label={inCall ? t`Open call` : t`Call`}
-              onClick={() => onCall(active)}
+              onClick={() =>
+                inGroup && activeGroup ? onGroupCall?.(activeGroup) : active && onCall(active)
+              }
               data-active={inCall ? "" : undefined}
               data-voice-ready={voiceReady ? "" : undefined}
               className="app-no-drag"
