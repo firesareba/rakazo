@@ -184,3 +184,51 @@ Audio findings, in order:
 
 Storage, 2026-12-07: local free ~13 GB after deleting Xcode DerivedData (kept
 /tmp/rk-dd); VPS free ~21 GB after pruning old app images and builder cache.
+
+## 2026-12-07 (later): duplex pipe live end-to-end on the simulator
+
+Deployed: `gemini-live-mobile17`. One-to-one calls now attach, run, and exchange
+audio on the simulator; group-call verification is the remaining step.
+
+Failures found and fixed, in the order they were peeled:
+
+1. Converter API: `convert(to:from:)` refuses sample-rate conversion (-50). The
+   capture path uses the input-block form (chunk once, then `.noDataNow`).
+2. Byte counts: `stride` is in samples, not bytes. Capture blocks held a quarter
+   of their Float32 samples and playback PCM16 a half. Blocks are sized by sample
+   size and gathered/scattered by stride.
+3. Input format: the node reports 0 Hz until the route settles (seconds on the
+   simulator), and an engine created before that keeps reporting 0 Hz. Negotiation
+   builds a fresh engine per attempt (~0.8 s cadence), reads the format at creation,
+   during the run, and after stop, and only accepts an engine that completed a
+   start/stop cycle with a valid format. The pipe's first real start retries on a
+   rebuilt graph (same socket) up to 4 times.
+4. Voice processing unit: enabling it asserts inside the audio graph while the route
+   settles (at 0 Hz, and once at a reported 48 kHz). Removed; the `.voiceChat`
+   session mode provides system processing instead. Do not re-add without evidence.
+5. JS race: the fallback microphone opened while the pipe was still starting
+   (seconds of negotiation) and reconfigured the session underneath it.
+   `livePipeStarting` now owns that window; see call-session.ts.
+6. Server WebSocket wiring, three layers, all of which silently dropped upgrades:
+   `@hono/node-server` 2.x needs a `ws` server passed to `serve()` or its routes
+   are never reached; the web tier forwards upgrades only for marked routes
+   (`LIVE_VOICE_SOCKET` anchored beside the device socket in api-proxy.ts); and
+   the voice-live auth middleware answered upgrades bare, which hangs because the
+   device listener makes the adapter decline to reject. Upgrades now pass through
+   to `liveEvents`, which refuses over the socket.
+7. The pipe cast Hono's WebSocket context to a raw socket and called `.on`, which
+   does not exist there. The throw was swallowed after the ready frames, so the
+   message handler was never registered and every mic frame was discarded while
+   capture/conversion looked healthy. Handlers are `onMessage`/`onClose`/`onError`
+   events now. Watch server logs for `socket.on is not a function` after deploys.
+
+Evidence on the simulator (pid 31274 binary, mobile17): attach logged, engine
+running, capture peak audible, no conversion/socket failures; the model's greeting
+reached the thread as live fragments ("what's up", "how can i help?"). Acoustic
+speech injection through the Mac's speakers is the remaining proof for the up-path
+(it was inaudible while the Mac output was muted at volume 0; retest unmuted).
+Diagnostics worth keeping: capture-format and negotiation logs, first-buffer peak,
+first audible buffer, first send.
+
+Checks: `pnpm checks` 211/211. Call-session types moved to
+`call-session-types.ts` (1000-line-file ratchet). Branch pushed; no upstream PR.
