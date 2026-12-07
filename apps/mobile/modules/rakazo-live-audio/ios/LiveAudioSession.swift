@@ -56,6 +56,7 @@ final class LiveAudioSession: NSObject {
   private var nextSampleTimes: [String: Int64] = [:]
   private var playing = false
   private var stopped = false
+  private var loggedConversionFailure = false
 
   private static let upSampleRate = 16_000.0
   private static let downSampleRate = 24_000.0
@@ -113,6 +114,11 @@ final class LiveAudioSession: NSObject {
     }
     inputFormat = capturedFormat
     upConverter = AVAudioConverter(from: capturedFormat, to: upFormat)
+    NSLog(
+      "[LiveAudio] capture format %@, converter %d",
+      capturedFormat.debugDescription,
+      upConverter == nil ? 0 : 1
+    )
 
     let configuration = URLSessionConfiguration.default
     configuration.httpAdditionalHeaders = headers
@@ -210,6 +216,10 @@ final class LiveAudioSession: NSObject {
       try converter.convert(to: destination, from: source)
     } catch {
       // A buffer that cannot be converted is dropped: the call keeps streaming what can.
+      if !loggedConversionFailure {
+        loggedConversionFailure = true
+        NSLog("[LiveAudio] microphone conversion failed: %@", String(describing: error))
+      }
       return
     }
     upCarry.append(pcm16Bytes(of: destination))

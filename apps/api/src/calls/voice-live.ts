@@ -1,6 +1,7 @@
 import type { WebSocketLike } from "@hono/node-server";
 import { upgradeWebSocket } from "@hono/node-server";
 import type { Actor } from "@rakazo/contracts";
+import { getLogger } from "@rakazo/logging";
 
 import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
@@ -115,6 +116,10 @@ async function liveEvents(
         ws.close(4000, "This call has no live voice session. Answer the call first.");
         return;
       }
+      getLogger().info("live voice pipe attached", {
+        callId,
+        bots: attached.map((handle) => handle.botId),
+      });
       for (const handle of attached) {
         ws.send(
           JSON.stringify({

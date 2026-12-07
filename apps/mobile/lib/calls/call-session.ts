@@ -481,6 +481,9 @@ function startLivePipe(): void {
             if (frame.kind === "ready") set({ phase: "listening", caption: "" });
             if (frame.kind === "inputTranscript") set({ heard: frame.text });
             if (frame.kind === "error") {
+              reportMobileError(new Error(frame.message), "voice.live_pipe", {
+                source: "call-live-pipe",
+              });
               livePipe?.remove();
               livePipe = undefined;
               void listen();
