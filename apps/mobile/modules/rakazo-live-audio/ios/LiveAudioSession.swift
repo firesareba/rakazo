@@ -94,33 +94,21 @@ final class LiveAudioSession: NSObject {
     // connection names the pipe's format: with none named, the player node has no format
     // of its own yet and the engine asserts instead of negotiating.
     NSLog("[LiveAudio] connecting %d player(s)", botIds.isEmpty ? 1 : botIds.count)
-    for botId in (botIds.isEmpty ? [""] : botIds) {
-      let player = AVAudioPlayerNode()
-      engine.attach(player)
-      engine.connect(player, to: engine.mainMixerNode, format: downFormat)
-      players[botId] = player
-    }
+    let graph = try buildGraph(downFormat: downFormat)
+    engine = graph.engine
+    players = graph.players
     // Must be set while the engine is stopped. Voice processing asserts rather than
     // throwing when it cannot be created (a machine with no usable input), so it is only
     // asked of a session that reports one; without it the call simply runs unprocessed.
-    // No prepare yet: preparing a graph with no valid input format locks that in, and
-    // voice processing is what forces a real one to exist. When the node reports no
-    // format at all, starting the engine is what makes it negotiate one.
-    var preFormat = engine.inputNode.outputFormat(forBus: 0)
-    if !isValidFormat(preFormat) {
-      engine.prepare()
-      try engine.start()
-      preFormat = waitForInputFormat()
-      engine.stop()
-    }
+    let preFormat = graph.inputFormat
     NSLog(
       "[LiveAudio] pre-processing format %@, isInputAvailable %d",
       preFormat.debugDescription,
       AVAudioSession.sharedInstance().isInputAvailable ? 1 : 0
     )
-    // The pre-processing format can read 0 Hz on a session whose route is not up yet;
-    // enabling voice processing is what forces one to exist, so it is attempted whenever
-    // an input is reported and a thrown refusal leaves the call unprocessed.
+    // Voice processing is only attempted on a format that already exists: asking for it
+    // at 0 Hz asserts inside the audio graph. A thrown refusal leaves the call
+    // unprocessed rather than not started.
     if AVAudioSession.sharedInstance().isInputAvailable, isValidFormat(preFormat) {
       do {
         try engine.inputNode.setVoiceProcessingEnabled(true)
@@ -133,13 +121,11 @@ final class LiveAudioSession: NSObject {
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
     NSLog("[LiveAudio] reading capture format")
-    let capturedFormat = waitForInputFormat()
+    let capturedFormat = waitForInputFormat(engine)
     // Voice processing decides this from the hardware, and a machine with no usable input
     // hands back an empty one. Building a buffer or a converter from it aborts the process,
     // so the call fails here instead, where it can be reported.
-    if !capturedFormat.sampleRate.isFinite || capturedFormat.sampleRate <= 0
-      || capturedFormat.channelCount < 1
-    {
+    if !isValidFormat(capturedFormat) {
       throw LiveAudioError.microphoneUnavailable
     }
     inputFormat = capturedFormat
@@ -175,16 +161,69 @@ final class LiveAudioSession: NSObject {
     format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount >= 1
   }
 
-  private func waitForInputFormat() -> AVAudioFormat {
-    var format = engine.inputNode.outputFormat(forBus: 0)
-    for _ in 0..<150 {
-      if format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount >= 1 {
+  private func waitForInputFormat(_ candidate: AVAudioEngine, polls: Int = 150) -> AVAudioFormat {
+    var format = candidate.inputNode.outputFormat(forBus: 0)
+    for _ in 0..<polls {
+      if isValidFormat(format) {
         return format
       }
       Thread.sleep(forTimeInterval: 0.02)
-      format = engine.inputNode.outputFormat(forBus: 0)
+      format = candidate.inputNode.outputFormat(forBus: 0)
     }
     return format
+  }
+
+  /**
+   * The playback graph, with an input format negotiated. The node can report 0 Hz until
+   * the audio route exists, and a running engine whose graph never pulls on the input
+   * node does not open the input hardware either, so a formatless node is routed through
+   * a silent mixer into the output graph for a moment, then unwired. Each attempt builds
+   * a fresh engine, because a graph prepared around a 0 Hz format keeps it.
+   */
+  private func buildGraph(downFormat: AVAudioFormat) throws -> (
+    engine: AVAudioEngine, players: [String: AVAudioPlayerNode], inputFormat: AVAudioFormat
+  ) {
+    for attempt in 0..<3 {
+      let candidate = AVAudioEngine()
+      var candidatePlayers: [String: AVAudioPlayerNode] = [:]
+      for botId in (botIds.isEmpty ? [""] : botIds) {
+        let player = AVAudioPlayerNode()
+        candidate.attach(player)
+        candidate.connect(player, to: candidate.mainMixerNode, format: downFormat)
+        candidatePlayers[botId] = player
+      }
+      var format = candidate.inputNode.outputFormat(forBus: 0)
+      NSLog("[LiveAudio] input format attempt %d: %@", attempt, format.debugDescription)
+      if isValidFormat(format) {
+        return (candidate, candidatePlayers, format)
+      }
+      let monitor = AVAudioMixerNode()
+      monitor.outputVolume = 0
+      candidate.attach(monitor)
+      candidate.connect(candidate.inputNode, to: monitor, format: nil)
+      candidate.connect(monitor, to: candidate.mainMixerNode, format: nil)
+      do {
+        candidate.prepare()
+        try candidate.start()
+        format = waitForInputFormat(candidate, polls: 75)
+        candidate.stop()
+      } catch {
+        NSLog(
+          "[LiveAudio] input negotiation attempt %d failed: %@",
+          attempt,
+          String(describing: error)
+        )
+        continue
+      }
+      candidate.disconnectNodeOutput(candidate.inputNode)
+      candidate.disconnectNodeOutput(monitor)
+      candidate.detach(monitor)
+      NSLog("[LiveAudio] negotiated input format attempt %d: %@", attempt, format.debugDescription)
+      if isValidFormat(format) {
+        return (candidate, candidatePlayers, format)
+      }
+    }
+    throw LiveAudioError.microphoneUnavailable
   }
 
   func stop() {
