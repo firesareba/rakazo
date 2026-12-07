@@ -696,7 +696,7 @@ describe("spoken approval", () => {
     vi.useFakeTimers();
     try {
       const driver = scriptedSession();
-      const session = driver.session as unknown as Record<string, string[]>;
+      const session = driver.session as unknown as Record<string, unknown> & { texts: string[] };
       session.respondToolResult = vi.fn();
       liveProvider(vi.fn().mockResolvedValue(session));
       let ask: ((request: { prompt: string }) => Promise<"approved" | "denied">) | undefined;
@@ -759,7 +759,7 @@ describe("spoken approval", () => {
     vi.useFakeTimers();
     try {
       const driver = scriptedSession();
-      const session = driver.session as unknown as Record<string, string[]>;
+      const session = driver.session as unknown as Record<string, unknown>;
       session.respondToolResult = vi.fn();
       liveProvider(vi.fn().mockResolvedValue(session));
       let ask: ((request: { prompt: string }) => Promise<"approved" | "denied">) | undefined;
@@ -804,7 +804,7 @@ describe("spoken approval", () => {
     vi.useFakeTimers();
     try {
       const driver = scriptedSession();
-      const session = driver.session as unknown as Record<string, string[]>;
+      const session = driver.session as unknown as Record<string, unknown>;
       session.respondToolResult = vi.fn();
       liveProvider(vi.fn().mockResolvedValue(session));
       let ask: ((request: { prompt: string }) => Promise<"approved" | "denied">) | undefined;

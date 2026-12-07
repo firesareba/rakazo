@@ -31,6 +31,11 @@ export function mountVoiceLiveRoutes(
   env: Parameters<typeof isTrustedOrigin>[1],
 ) {
   app.use("/api/voice/live", async (c, next) => {
+    // An upgrade request must reach upgradeWebSocket below: answering it here with a plain
+    // response leaves the socket hanging, because the adapter only rejects upgrades it
+    // alone owns and the device route registers a second upgrade listener. liveEvents
+    // repeats both checks and refuses over the socket instead.
+    if (c.req.header("upgrade")?.toLowerCase() === "websocket") return next();
     if (crossSiteCookieRequest(c.req.raw, env)) {
       return c.text("Request origin is not allowed.", 403);
     }
