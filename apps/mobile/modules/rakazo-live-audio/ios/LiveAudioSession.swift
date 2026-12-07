@@ -90,13 +90,13 @@ final class LiveAudioSession: NSObject {
     )!
     // The playback graph goes in before voice processing is enabled, so the voice-processing
     // unit sees the output bus as the echo it has to cancel. One player per participant:
-    // they mix into the main mixer for free, and stopping one cannot stop another.
-    // nil lets the engine pick a format both nodes accept; naming the pipe's rate here is
-    // refused before the engine has prepared an output format of its own.
+    // they mix into the main mixer for free, and stopping one cannot stop another. The
+    // connection names the pipe's format: with none named, the player node has no format
+    // of its own yet and the engine asserts instead of negotiating.
     for botId in (botIds.isEmpty ? [""] : botIds) {
       let player = AVAudioPlayerNode()
       engine.attach(player)
-      engine.connect(player, to: engine.mainMixerNode, format: nil)
+      engine.connect(player, to: engine.mainMixerNode, format: downFormat)
       players[botId] = player
     }
     // Must be set while the engine is stopped.
