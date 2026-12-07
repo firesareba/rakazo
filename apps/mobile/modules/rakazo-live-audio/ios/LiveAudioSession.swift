@@ -86,7 +86,9 @@ final class LiveAudioSession: NSObject {
     // The playback graph goes in before voice processing is enabled, so the voice-processing
     // unit sees the output bus as the echo it has to cancel.
     engine.attach(player)
-    engine.connect(player, to: engine.mainMixerNode, format: downFormat)
+    // nil lets the engine pick a format both nodes accept; naming the pipe's rate here is
+    // refused before the engine has prepared an output format of its own.
+    engine.connect(player, to: engine.mainMixerNode, format: nil)
     // Must be set while the engine is stopped.
     try engine.inputNode.setVoiceProcessingEnabled(true)
     // Voice processing decides the capture format from the hardware, and the input node's
@@ -149,8 +151,12 @@ final class LiveAudioSession: NSObject {
       [weak self] buffer, _ in
       guard let self, self.playing else { return }
       let channels = self.channelData(of: buffer)
+      // The engine reuses this buffer as soon as the tap returns, so its length is read
+      // now and carried with the copy; reading it on the capture queue would size the
+      // conversion for some other buffer's contents.
+      let frameLength = buffer.frameLength
       self.upQueue.async {
-        self.sendUp(channels, frameLength: buffer.frameLength)
+        self.sendUp(channels, frameLength: frameLength)
       }
     }
   }
@@ -183,9 +189,10 @@ final class LiveAudioSession: NSObject {
     guard
       let source,
       let destination = AVAudioPCMBuffer(
-        // The converter requires room for the input's length as well as what it produces.
+        // The converter requires room for the input's length as well as what it produces,
+        // with headroom for the frames it holds back between calls.
         pcmFormat: converter.outputFormat,
-        frameCapacity: max(frameLength, scaled) + 1
+        frameCapacity: max(frameLength, scaled) + 1024
       )
     else { return }
     fill(source, with: channels)
