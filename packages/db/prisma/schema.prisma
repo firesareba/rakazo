@@ -1441,9 +1441,14 @@ model ChatGroupMember {
   group     ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
   botId     String
   bot       Bot       @relation(fields: [botId], references: [id], onDelete: NoAction)
+  /// Where this bot sits in the group's call order; 1 speaks first. Unique per group. */
+  callRank  Int?
+  /// What this bot leads in this group, e.g. "Head of research". */
+  callRole  String    @default("")
   createdAt DateTime  @default(now())
 
   @@unique([groupId, botId])
+  @@unique([groupId, callRank])
   @@index([botId])
   @@map("chat_group_members")
 }

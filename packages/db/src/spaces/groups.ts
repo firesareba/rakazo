@@ -45,6 +45,8 @@ type GroupRecord = {
       avatarSet?: string;
       runs: Array<{ status: string }>;
     } | null;
+    callRank: number | null;
+    callRole: string;
   }>;
 };
 
@@ -64,12 +66,14 @@ function presentMembers<T extends { bot: object | null }>(members: T[]) {
 }
 
 function mapGroupMembers(members: GroupRecord["members"]): GroupMember[] {
-  return presentMembers(members).map(({ bot }) => ({
+  return presentMembers(members).map(({ bot, callRank, callRole }) => ({
     botId: bot.id,
     name: bot.name,
     color: bot.color,
     avatarSet: resolveBotAvatarSet(bot.avatarSet),
     status: primaryActiveRun(bot.runs)?.status ?? "idle",
+    callRank,
+    callRole,
   }));
 }
 
@@ -134,7 +138,7 @@ async function assertSpaceBots(
   });
   if (bots.length !== unique.length) throw new IsolationError();
   const botsById = new Map(bots.map((bot) => [bot.id, bot]));
-  return unique.map((botId) => {
+  return unique.map((botId, index) => {
     const bot = botsById.get(botId);
     if (!bot) throw new IsolationError();
     return {
@@ -142,6 +146,8 @@ async function assertSpaceBots(
       name: bot.name,
       color: bot.color,
       avatarSet: resolveBotAvatarSet(bot.avatarSet),
+      callRank: index + 1,
+      callRole: "",
     };
   });
 }
@@ -152,6 +158,29 @@ async function assertSpaceBots(
  * timestamp, so ties would come back in whatever order Postgres happens to return them:
  * one millisecond per member keeps the caller's order authoritative.
  */
+/**
+ * A group's call order covers every active member, once, ranked 1..n with no gaps: a rank
+ * two bots share would leave a call not knowing who speaks first, and a member with no rank
+ * would never be rung.
+ */
+function assertGroupCallOrder(
+  callOrder: { botId: string; callRank: number; callRole: string }[],
+  activeMembers: { botId: string }[],
+): void {
+  const active = new Set(activeMembers.map((member) => member.botId));
+  const members = new Set(callOrder.map((entry) => entry.botId));
+  if (members.size !== callOrder.length) {
+    throw new IsolationError("A bot can hold only one place in the call order.");
+  }
+  if (members.size !== active.size || [...members].some((botId) => !active.has(botId))) {
+    throw new IsolationError("The call order must list every member of the group.");
+  }
+  const ranks = callOrder.map((entry) => entry.callRank).sort((a, b) => a - b);
+  if (ranks.some((rank, index) => rank !== index + 1)) {
+    throw new IsolationError("Call ranks run from 1 with no gaps.");
+  }
+}
+
 function memberRowsInOrder(groupId: string, botIds: string[], base = Date.now()) {
   return botIds.map((botId, index) => ({
     groupId,
@@ -448,6 +477,7 @@ export function createGroupRepos(prisma: PrismaClient) {
         expectedBotIds?: string[];
         pinned?: boolean;
         sectionId?: string | null;
+        callOrder?: { botId: string; callRank: number; callRole: string }[];
       },
     ): Promise<{ group: Group; cancelledRunIds: string[]; computers: RunTeardownTarget[] }> {
       const members = input.botIds ? await assertSpaceBots(prisma, actor, input.botIds) : undefined;
@@ -484,6 +514,8 @@ export function createGroupRepos(prisma: PrismaClient) {
         ) {
           throw new IsolationError();
         }
+        const activeMembers = current.members.filter((member) => member.bot.archivedAt === null);
+        if (input.callOrder) assertGroupCallOrder(input.callOrder, activeMembers);
         const nextBotIds = new Set(
           members?.map((member) => member.botId) ?? current.members.map((member) => member.botId),
         );
@@ -522,6 +554,14 @@ export function createGroupRepos(prisma: PrismaClient) {
               members.map((member) => member.botId),
             ),
           });
+        }
+        if (input.callOrder) {
+          for (const entry of input.callOrder) {
+            await tx.chatGroupMember.updateMany({
+              where: { groupId: input.groupId, botId: entry.botId },
+              data: { callRank: entry.callRank, callRole: entry.callRole },
+            });
+          }
         }
         await tx.chatGroup.update({
           where: { id: input.groupId },

@@ -302,7 +302,11 @@ export async function lockAndLoadGroupMembers(
     include: {
       members: {
         where: { bot: { archivedAt: null } },
-        include: { bot: { select: { id: true, name: true, color: true, avatarSet: true } } },
+        include: {
+          bot: { select: { id: true, name: true, color: true, avatarSet: true, archivedAt: true } },
+          callRank: true,
+          callRole: true,
+        },
         orderBy: [{ createdAt: "asc" }, { botId: "asc" }],
       },
     },
@@ -313,6 +317,8 @@ export async function lockAndLoadGroupMembers(
     name: member.bot.name,
     color: member.bot.color,
     avatarSet: resolveBotAvatarSet(member.bot.avatarSet),
+    callRank: member.callRank,
+    callRole: member.callRole,
   }));
 }
 
@@ -423,6 +429,8 @@ export async function resolveThreadTarget(
       name: member.bot.name,
       color: member.bot.color,
       avatarSet: resolveBotAvatarSet(member.bot.avatarSet),
+      callRank: member.callRank,
+      callRole: member.callRole,
     }));
     return {
       kind: "group",

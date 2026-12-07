@@ -1477,8 +1477,8 @@ describe("threadSnapshot", () => {
         groupName: "Group",
         threadId: "thread-1",
         members: [
-          { botId: "bot-a", name: "Ada", color: "blue" },
-          { botId: "bot-b", name: "Ben", color: "green" },
+          { botId: "bot-a", name: "Ada", color: "blue", callRank: 1, callRole: "Head of research" },
+          { botId: "bot-b", name: "Ben", color: "green", callRank: 2, callRole: "Head of design" },
         ],
         memberBotIds: ["bot-a", "bot-b"],
       },
@@ -1486,8 +1486,22 @@ describe("threadSnapshot", () => {
 
     expect(snapshot.cursor).toBe(12);
     expect(snapshot.members).toEqual([
-      { botId: "bot-a", name: "Ada", color: "blue", status: "running" },
-      { botId: "bot-b", name: "Ben", color: "green", status: "idle" },
+      {
+        botId: "bot-a",
+        name: "Ada",
+        color: "blue",
+        status: "running",
+        callRank: 1,
+        callRole: "Head of research",
+      },
+      {
+        botId: "bot-b",
+        name: "Ben",
+        color: "green",
+        status: "idle",
+        callRank: 2,
+        callRole: "Head of design",
+      },
     ]);
     expect(findManyRuns).toHaveBeenCalledWith({
       where: {
