@@ -222,11 +222,18 @@ final class LiveAudioSession: NSObject {
         candidatePlayers[botId] = player
       }
       let inputs = session.currentRoute.inputs.map { $0.portName }.joined(separator: ",")
+      var format = candidate.inputNode.outputFormat(forBus: 0)
       do {
         candidate.prepare()
         try candidate.start()
-        let format = waitForInputFormat(candidate, polls: 15)
+        let polled = waitForInputFormat(candidate, polls: 15)
         candidate.stop()
+        if isValidFormat(polled) {
+          format = polled
+        } else {
+          let after = candidate.inputNode.outputFormat(forBus: 0)
+          if isValidFormat(after) { format = after }
+        }
         NSLog(
           "[LiveAudio] input format attempt %d: %@, route inputs [%@]",
           attempt,
