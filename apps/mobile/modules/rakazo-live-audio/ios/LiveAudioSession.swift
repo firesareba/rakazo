@@ -111,7 +111,7 @@ final class LiveAudioSession: NSObject {
     // The capture format is the hardware's, and the input node's tap must take it as it
     // is: asking for any other is refused outright.
     NSLog("[LiveAudio] reading capture format")
-    let capturedFormat = waitForInputFormat(engine)
+    var capturedFormat = waitForInputFormat(engine)
     // A machine with no usable input hands back an empty format. Building a buffer or a
     // converter from it aborts the process, so the call fails here instead, where it can
     // be reported.
@@ -138,15 +138,43 @@ final class LiveAudioSession: NSObject {
     readLoop()
 
     playing = true
-    configureCapture(inputFormat: capturedFormat)
-    engine.prepare()
-    do {
-      try engine.start()
-    } catch {
-      NSLog("[LiveAudio] engine start failed: %@", String(describing: error))
-      throw error
+    // The first start can still refuse (its IO unit is not settled even on an engine that
+    // ran a negotiation cycle), so a failed start rebuilds the graph on the same socket
+    // and tries again, a few times, before the call is given up as unstartable.
+    var startError: Error?
+    for attempt in 0..<4 {
+      configureCapture(inputFormat: capturedFormat)
+      engine.prepare()
+      do {
+        try engine.start()
+        NSLog("[LiveAudio] engine running")
+        startError = nil
+        break
+      } catch {
+        NSLog(
+          "[LiveAudio] engine start attempt %d failed: %@",
+          attempt,
+          String(describing: error)
+        )
+        startError = error
+        engine.stop()
+        if attempt == 3 { break }
+        Thread.sleep(forTimeInterval: 0.5)
+        do {
+          let rebuilt = try buildGraph(downFormat: downFormat)
+          engine = rebuilt.engine
+          players = rebuilt.players
+          capturedFormat = waitForInputFormat(engine)
+          guard isValidFormat(capturedFormat) else { continue }
+          inputFormat = capturedFormat
+          upConverter = AVAudioConverter(from: capturedFormat, to: upFormat)
+        } catch {
+          startError = error
+          break
+        }
+      }
     }
-    NSLog("[LiveAudio] engine running")
+    if let startError { throw startError }
   }
 
   /**
@@ -171,12 +199,14 @@ final class LiveAudioSession: NSObject {
   }
 
   /**
-   * The playback graph, with an input format negotiated. The node can report 0 Hz until
-   * the audio route exists, and an engine created before it does keeps reporting 0 Hz
-   * even once the route is up, so attempts build a fresh engine each time over a few
-   * seconds, briefly running each one: a started engine is what makes the session
-   * finish bringing the route up. Routing the input node into the graph instead cannot
-   * initialise the output chain at 0 Hz.
+   * The playback graph, with an input format negotiated on an engine that has proven it
+   * can run. The node can report 0 Hz until the audio route exists, and an engine
+   * created before it does keeps reporting 0 Hz even once the route is up, so attempts
+   * build a fresh engine each time over a few seconds, briefly running each one. A
+   * readable format alone is not enough: an engine accepted within a fraction of a
+   * second of activation can still fail to start its IO unit, so only an engine that
+   * completed a start/stop cycle is handed back. Routing the input node into the graph
+   * instead cannot initialise the output chain at 0 Hz.
    */
   private func buildGraph(downFormat: AVAudioFormat) throws -> (
     engine: AVAudioEngine, players: [String: AVAudioPlayerNode], inputFormat: AVAudioFormat
@@ -191,31 +221,27 @@ final class LiveAudioSession: NSObject {
         candidate.connect(player, to: candidate.mainMixerNode, format: downFormat)
         candidatePlayers[botId] = player
       }
-      var format = candidate.inputNode.outputFormat(forBus: 0)
       let inputs = session.currentRoute.inputs.map { $0.portName }.joined(separator: ",")
-      NSLog(
-        "[LiveAudio] input format attempt %d: %@, route inputs [%@]",
-        attempt,
-        format.debugDescription,
-        inputs
-      )
-      if isValidFormat(format) {
-        return (candidate, candidatePlayers, format)
-      }
       do {
         candidate.prepare()
         try candidate.start()
-        format = waitForInputFormat(candidate, polls: 15)
+        let format = waitForInputFormat(candidate, polls: 15)
         candidate.stop()
+        NSLog(
+          "[LiveAudio] input format attempt %d: %@, route inputs [%@]",
+          attempt,
+          format.debugDescription,
+          inputs
+        )
+        if isValidFormat(format) {
+          return (candidate, candidatePlayers, format)
+        }
       } catch {
         NSLog(
           "[LiveAudio] input negotiation attempt %d failed: %@",
           attempt,
           String(describing: error)
         )
-      }
-      if isValidFormat(format) {
-        return (candidate, candidatePlayers, format)
       }
       Thread.sleep(forTimeInterval: 0.3)
     }
