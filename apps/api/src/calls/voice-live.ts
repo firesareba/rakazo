@@ -1,5 +1,6 @@
 import type { WebSocketLike } from "@hono/node-server";
 import { upgradeWebSocket } from "@hono/node-server";
+import type { LiveVoiceSession } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { getLogger } from "@rakazo/logging";
 
@@ -83,6 +84,13 @@ async function liveEvents(
       : refusalEvents("This call is not yours.", 4001);
   }
   const groupCall = handles.length > 1;
+  // Filled on open, read by the message handlers: the context the adapter hands to
+  // onOpen has no event emitter of its own, so frames arrive as events, not socket
+  // callbacks.
+  const live = {
+    sessions: [] as LiveVoiceSession[],
+    detach: () => {},
+  };
   return {
     onOpen(_event, ws) {
       const attached = handles.flatMap((handle) => {
@@ -135,42 +143,40 @@ async function liveEvents(
           }),
         );
       }
-      const sessions = attached.map((handle) => handle.session);
-      const detachAll = () => {
+      live.sessions = attached.map((handle) => handle.session);
+      live.detach = () => {
         for (const handle of attached) handle.detached();
       };
-      const socket = ws as unknown as {
-        on(event: string, listener: (event: { data?: unknown }) => void): void;
-      };
-      socket.on("message", (event) => {
-        const data = event.data;
-        if (data instanceof Uint8Array) {
-          // Everyone on the call hears the caller, so these frames go to every session.
-          for (const session of sessions) {
-            session.sendAudio({ pcm: data, sampleRate: LIVE_SAMPLE_RATE });
-          }
-          return;
-        }
-        if (data instanceof ArrayBuffer) {
-          for (const session of sessions) {
-            session.sendAudio({ pcm: new Uint8Array(data), sampleRate: LIVE_SAMPLE_RATE });
-          }
-          return;
-        }
-        if (typeof data !== "string") return;
-        const frame = parseClientFrame(data);
-        if (!frame) return;
-        for (const session of sessions) {
-          if (frame.type === "endTurn") session.endTurn();
-          else if (frame.type === "interrupt") session.interrupt();
-          else session.sendText(frame.text);
-        }
-      });
-      socket.on("close", detachAll);
-      socket.on("error", detachAll);
     },
-    onMessage() {
-      // Frames are handled on the socket itself, so this never runs.
+    onMessage(event) {
+      const data = event.data as unknown;
+      if (data instanceof Uint8Array) {
+        // Everyone on the call hears the caller, so these frames go to every session.
+        for (const session of live.sessions) {
+          session.sendAudio({ pcm: data, sampleRate: LIVE_SAMPLE_RATE });
+        }
+        return;
+      }
+      if (data instanceof ArrayBuffer) {
+        for (const session of live.sessions) {
+          session.sendAudio({ pcm: new Uint8Array(data), sampleRate: LIVE_SAMPLE_RATE });
+        }
+        return;
+      }
+      if (typeof data !== "string") return;
+      const frame = parseClientFrame(data);
+      if (!frame) return;
+      for (const session of live.sessions) {
+        if (frame.type === "endTurn") session.endTurn();
+        else if (frame.type === "interrupt") session.interrupt();
+        else session.sendText(frame.text);
+      }
+    },
+    onClose() {
+      live.detach();
+    },
+    onError() {
+      live.detach();
     },
   };
 }
