@@ -112,11 +112,16 @@ final class LiveAudioSession: NSObject {
       preFormat.debugDescription,
       AVAudioSession.sharedInstance().isInputAvailable ? 1 : 0
     )
-    if AVAudioSession.sharedInstance().isInputAvailable,
-      preFormat.sampleRate.isFinite, preFormat.sampleRate > 0, preFormat.channelCount >= 1
-    {
-      try engine.inputNode.setVoiceProcessingEnabled(true)
-      engine.prepare()
+    // The pre-processing format can read 0 Hz on a session whose route is not up yet;
+    // enabling voice processing is what forces one to exist, so it is attempted whenever
+    // an input is reported and a thrown refusal leaves the call unprocessed.
+    if AVAudioSession.sharedInstance().isInputAvailable {
+      do {
+        try engine.inputNode.setVoiceProcessingEnabled(true)
+        engine.prepare()
+      } catch {
+        NSLog("[LiveAudio] voice processing unavailable: %@", String(describing: error))
+      }
     }
     NSLog("[LiveAudio] voice processing %@", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
     // Voice processing decides the capture format from the hardware, and the input node's
