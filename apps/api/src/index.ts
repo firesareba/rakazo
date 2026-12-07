@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import { createIngressProvider, ingressPort, unwrapEnvFromKeyManager } from "@rakazo/adapters";
+import { USER_DEVICE_CONNECT_PATH } from "@rakazo/contracts";
 import { deadlineSignal } from "@rakazo/core";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { stopOnShutdownSignals } from "@rakazo/core/node/shutdown-signals";
@@ -25,8 +26,15 @@ try {
   const server = serve({ fetch: app.fetch, port: env.port, hostname: env.apiHost }, () => {
     logger.info("api listening", { "http.host": env.apiHost, "http.port": env.port });
   });
-  // Desktop apps hold an outbound socket so bots can reach the user's own computer.
-  if (handleUpgrade) server.on("upgrade", handleUpgrade);
+  // Desktop apps hold an outbound socket so bots can reach the user's own computer. Only
+  // that path is claimed here: every other upgrade belongs to the app's own WebSocket
+  // routes, and ending their sockets here would refuse them before Hono ever sees them.
+  if (handleUpgrade) {
+    server.on("upgrade", (request, socket, head) => {
+      const path = new URL(request.url ?? "/", "http://device").pathname;
+      if (path === USER_DEVICE_CONNECT_PATH) handleUpgrade(request, socket, head);
+    });
+  }
 
   // A stop that hands runs back is killed 30 seconds after the signal; leave time for stop().
   const drain = trackConnections(server as Server);
