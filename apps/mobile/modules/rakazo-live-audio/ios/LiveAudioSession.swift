@@ -9,6 +9,18 @@ import Foundation
  * and setting a category on top of CallKit's activation silently resets it. Callers pass
  * ownsAudioSession when testing outside a call.
  */
+/// Why a call's audio could not start, as the caller is told it. */
+enum LiveAudioError: Error {
+  case microphoneUnavailable
+
+  var message: String {
+    switch self {
+    case .microphoneUnavailable:
+      return "The microphone is not available on this device."
+    }
+  }
+}
+
 final class LiveAudioSession: NSObject {
 
   /// Everything the native layer can tell JS about the call.
@@ -80,6 +92,14 @@ final class LiveAudioSession: NSObject {
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
     let capturedFormat = engine.inputNode.outputFormat(forBus: 0)
+    // Voice processing decides this from the hardware, and a machine with no usable input
+    // hands back an empty one. Building a buffer or a converter from it aborts the process,
+    // so the call fails here instead, where it can be reported.
+    if !capturedFormat.sampleRate.isFinite || capturedFormat.sampleRate <= 0
+      || capturedFormat.channelCount < 1
+    {
+      throw LiveAudioError.microphoneUnavailable
+    }
     inputFormat = capturedFormat
     upConverter = AVAudioConverter(from: capturedFormat, to: upFormat)
 
@@ -159,10 +179,15 @@ final class LiveAudioSession: NSObject {
   private func sendUp(_ channels: [Data], frameLength: AVAudioFrameCount) {
     guard playing, let converter = upConverter, let inputFormat else { return }
     let source = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frameLength)
-    guard let source, let destination = AVAudioPCMBuffer(
-      pcmFormat: converter.outputFormat,
-      frameCapacity: frameLength * AVAudioFrameCount(converter.outputFormat.sampleRate / inputFormat.sampleRate) + 1
-    ) else { return }
+    let scaled = frameLength * AVAudioFrameCount(converter.outputFormat.sampleRate / inputFormat.sampleRate)
+    guard
+      let source,
+      let destination = AVAudioPCMBuffer(
+        // The converter requires room for the input's length as well as what it produces.
+        pcmFormat: converter.outputFormat,
+        frameCapacity: max(frameLength, scaled) + 1
+      )
+    else { return }
     fill(source, with: channels)
     do {
       try converter.convert(to: destination, from: source)

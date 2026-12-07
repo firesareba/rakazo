@@ -765,7 +765,11 @@ export async function synthesizeVoice(
   // is holding it, so a turn-based call client gets the live model's voice like the rest.
   const live = input.callId ? liveSessionFor(input.callId) : undefined;
   if (live) {
-    const turn = await runLiveTurn(input.callId!, { text: input.text }, input.signal);
+    const turn = await runLiveTurn(
+      input.callId!,
+      { text: input.text, botId: input.botId },
+      input.signal,
+    );
     if (turn) {
       const pcm = turn.audio.length ? Buffer.concat(turn.audio) : Buffer.alloc(0);
       return {

@@ -152,9 +152,15 @@ describe("openLiveForCall", () => {
     const session = stubSession([]);
     const openLive = vi.fn().mockResolvedValue(session);
     liveProvider(openLive);
-    const first = await openLiveForCall(deps(), actor, { callId: "call-1" });
+    const first = await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-1",
+    });
     expect(first).toEqual({ ok: true, provider: "gemini-live", voiceId: "voice-1" });
-    const second = await openLiveForCall(deps(), actor, { callId: "call-1" });
+    const second = await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-1",
+    });
     expect(second).toEqual({ ok: true, provider: "gemini-live", voiceId: "voice-1" });
     expect(openLive).toHaveBeenCalledTimes(1);
     expect(liveSessionFor("call-1")).toBe(session);
@@ -179,7 +185,12 @@ describe("openLiveForCall", () => {
       describe: () => ({ capabilities: { live: false } }),
       openLive,
     } as never);
-    await expect(openLiveForCall(deps(), actor, { callId: "call-3" })).resolves.toEqual({
+    await expect(
+      openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+        botId: "bot-a",
+        callId: "call-3",
+      }),
+    ).resolves.toEqual({
       ok: false,
       refusal: "This voice provider does not hold live voice sessions.",
     });
@@ -190,7 +201,12 @@ describe("openLiveForCall", () => {
     liveProvider(
       vi.fn().mockRejectedValue(new Error("The voice session did not connect in time.")),
     );
-    await expect(openLiveForCall(deps(), actor, { callId: "call-4" })).resolves.toEqual({
+    await expect(
+      openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+        botId: "bot-a",
+        callId: "call-4",
+      }),
+    ).resolves.toEqual({
       ok: false,
       refusal: "The voice session did not connect in time.",
     });
@@ -199,14 +215,17 @@ describe("openLiveForCall", () => {
 
 describe("attachLivePipe", () => {
   it("refuses a call with no session and ends after the call closes", async () => {
-    expect(attachLivePipe("no-call", () => undefined)).toBeUndefined();
+    expect(attachLivePipe("no-call", "bot-a", () => undefined)).toBeUndefined();
     liveProvider(vi.fn().mockResolvedValue(stubSession([])));
-    await openLiveForCall(deps(), actor, { callId: "call-5" });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-5",
+    });
     const detached = { current: () => undefined };
-    const attached = attachLivePipe("call-5", () => detached.current());
+    const attached = attachLivePipe("call-5", "bot-a", () => detached.current());
     expect(attached).toBeDefined();
     closeLiveForCall("call-5");
-    expect(attachLivePipe("call-5", () => undefined)).toBeUndefined();
+    expect(attachLivePipe("call-5", "bot-a", () => undefined)).toBeUndefined();
     expect(liveSessionFor("call-5")).toBeUndefined();
   });
 
@@ -214,10 +233,14 @@ describe("attachLivePipe", () => {
     const driver = scriptedSession();
     liveProvider(vi.fn().mockResolvedValue(driver.session));
     const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
-    await openLiveForCall(deps(), actor, { callId: "call-6", sink });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-6",
+      sink,
+    });
     const heard: Array<{ kind: string; text?: string }> = [];
-    const first = attachLivePipe("call-6", (frame) => heard.push(frame));
-    const second = attachLivePipe("call-6", (frame) => heard.push(frame));
+    const first = attachLivePipe("call-6", "bot-a", (frame) => heard.push(frame));
+    const second = attachLivePipe("call-6", "bot-a", (frame) => heard.push(frame));
     driver.emit({ kind: "audio", pcm: new Uint8Array([1, 2]), sampleRate: 24000 });
     driver.emit({ kind: "inputTranscript", text: "hello" });
     await vi.waitFor(() => expect(heard.length).toBe(4));
@@ -238,7 +261,10 @@ describe("runLiveTurn", () => {
   it("sends an audio turn and collects the spoken reply", async () => {
     const driver = scriptedSession();
     liveProvider(vi.fn().mockResolvedValue(driver.session));
-    await openLiveForCall(deps(), actor, { callId: "call-9" });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-9",
+    });
     const turn = runLiveTurn("call-9", { audio: new Uint8Array([1, 2]) });
     await vi.waitFor(() => expect(driver.session.frames.length).toBe(1));
     expect(driver.session.frames[0]).toEqual({ pcm: new Uint8Array([1, 2]), sampleRate: 16000 });
@@ -254,7 +280,10 @@ describe("runLiveTurn", () => {
   it("sends a text turn for a spoken reply", async () => {
     const driver = scriptedSession();
     liveProvider(vi.fn().mockResolvedValue(driver.session));
-    await openLiveForCall(deps(), actor, { callId: "call-10" });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-10",
+    });
     const turn = runLiveTurn("call-10", { text: "Hello there." });
     await vi.waitFor(() => expect(driver.session.texts).toEqual(["Hello there."]));
     driver.emit({ kind: "audio", pcm: new Uint8Array([7, 7]), sampleRate: 24000 });
@@ -316,13 +345,19 @@ describe("closeLiveForCall", () => {
   it("closes the session so a later answer opens a fresh one", async () => {
     const session = stubSession([]);
     liveProvider(vi.fn().mockResolvedValue(session));
-    await openLiveForCall(deps(), actor, { callId: "call-7" });
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-7",
+    });
     closeLiveForCall("call-7");
     await vi.waitFor(() => expect(session.close).toHaveBeenCalledTimes(1));
     expect(liveSessionFor("call-7")).toBeUndefined();
     const fresh = stubSession([]);
     liveProvider(vi.fn().mockResolvedValue(fresh));
-    const started = await openLiveForCall(deps(), actor, { callId: "call-7" });
+    const started = await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-7",
+    });
     expect(started).toEqual({ ok: true, provider: "gemini-live", voiceId: "voice-1" });
     expect(liveSessionFor("call-7")).toBe(fresh);
   });

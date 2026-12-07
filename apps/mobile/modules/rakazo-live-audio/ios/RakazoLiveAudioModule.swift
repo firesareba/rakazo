@@ -46,7 +46,10 @@ public class RakazoLiveAudioModule: Module {
         promise.resolve("ok")
       } catch {
         session.onFrame = nil
-        self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice session could not start."])
+        // What went wrong is the one thing the caller can act on: a call with no microphone
+        // says so, rather than the same refusal for every failure.
+        let message = (error as? LiveAudioError)?.message ?? "The live voice session could not start."
+        self.emit(event: "onFrame", payload: ["kind": "error", "message": message])
         promise.resolve("error")
       }
     }

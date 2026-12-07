@@ -131,7 +131,16 @@ const APPROVAL_WINDOW_MS = 12_000;
 /** How long the ask has to start being spoken before the hold starts without it. */
 const APPROVAL_LEAD_IN_MS = 3_000;
 
+/**
+ * One live session per (call, bot): a group call holds one per participant, each with its
+ * own voice, tools and transcripts. Keyed by bot as well as call so a second participant's
+ * session opens beside the first rather than reusing it.
+ */
 const sessions = new Map<string, LiveCallSession>();
+
+function sessionKey(callId: string, botId: string): string {
+  return `${callId}:${botId}`;
+}
 
 export type LiveSessionStart =
   | { ok: true; provider: string; voiceId: string }
@@ -159,7 +168,8 @@ export async function openLiveForCall(
     meeting?: MeetingContext;
   },
 ): Promise<LiveSessionStart> {
-  const existing = sessions.get(input.callId);
+  if (!input.botId) return { ok: false, refusal: "A live call needs the bot it is calling." };
+  const existing = sessions.get(sessionKey(input.callId, input.botId));
   if (existing && !existing.closed) {
     return { ok: true, provider: existing.provider, voiceId: existing.voiceId };
   }
@@ -237,7 +247,7 @@ async function openLiveSession(
     threadId: input.threadId ?? "",
     tools,
   };
-  sessions.set(input.callId, entry);
+  sessions.set(sessionKey(input.callId, entry.botId), entry);
   void pump(entry);
   return { ok: true, provider: entry.provider, voiceId: entry.voiceId };
 }
@@ -297,9 +307,10 @@ async function botInstructions(
 /** Attaches a pipe that receives the call's frames; returns a detach function. */
 export function attachLivePipe(
   callId: string,
+  botId: string,
   pipe: (frame: LivePipeFrame) => void,
 ): { session: LiveVoiceSession; detached: () => void } | undefined {
-  const entry = sessions.get(callId);
+  const entry = sessions.get(sessionKey(callId, botId));
   if (!entry || entry.closed) return undefined;
   entry.pipes.add(pipe);
   return {
@@ -312,10 +323,16 @@ export function attachLivePipe(
 
 /** Closes the call's session for good: a later answer opens a fresh one. */
 export function closeLiveForCall(callId: string): void {
-  const entry = sessions.get(callId);
-  if (!entry) return;
+  for (const entry of [...sessions.values()]) {
+    if (entry.callId !== callId) continue;
+    closeLiveSession(entry);
+  }
+}
+
+function closeLiveSession(entry: LiveCallSession): void {
+  if (entry.closed) return;
   entry.closed = true;
-  sessions.delete(callId);
+  sessions.delete(sessionKey(entry.callId, entry.botId));
   entry.controller.abort();
   // The call's tools end with it: whatever ran is already recorded, and the scope holds
   // nothing open a later call would inherit. The queued work runs first, because it is
@@ -358,8 +375,10 @@ export async function callerOwnsCall(
 }
 
 /** The call's session, for callers that only need to check it exists. */
-export function liveSessionFor(callId: string): LiveVoiceSession | undefined {
-  const entry = sessions.get(callId);
+export function liveSessionFor(callId: string, botId?: string): LiveVoiceSession | undefined {
+  const entry = botId
+    ? sessions.get(sessionKey(callId, botId))
+    : [...sessions.values()].find((candidate) => candidate.callId === callId);
   return entry && !entry.closed ? entry.session : undefined;
 }
 
@@ -378,17 +397,19 @@ export interface LiveTurnResult {
  */
 export async function runLiveTurn(
   callId: string,
-  input: { audio?: Uint8Array; sampleRate?: number; text?: string },
+  input: { audio?: Uint8Array; sampleRate?: number; text?: string; botId?: string },
   signal?: AbortSignal,
 ): Promise<LiveTurnResult | undefined> {
-  const entry = sessions.get(callId);
+  const entry = input.botId
+    ? sessions.get(sessionKey(callId, input.botId))
+    : [...sessions.values()].find((candidate) => candidate.callId === callId);
   if (!entry || entry.closed) return undefined;
   const { session } = entry;
   return new Promise<LiveTurnResult>((resolve, reject) => {
     const audio: Uint8Array[] = [];
     let text: string | undefined;
     let settled = false;
-    const attached = attachLivePipe(callId, (frame) => {
+    const attached = attachLivePipe(callId, entry.botId, (frame) => {
       if (settled) return;
       switch (frame.kind) {
         case "audio":
@@ -607,7 +628,7 @@ async function speakApproval(
      * still listening to it; a short lead-in bounds it if nothing is ever spoken. */
     let holding: ReturnType<typeof setTimeout> | undefined;
     const leadIn = setTimeout(startHold, APPROVAL_LEAD_IN_MS);
-    const attached = attachLivePipe(entry.callId, (frame) => {
+    const attached = attachLivePipe(entry.callId, entry.botId, (frame) => {
       if (settled) return;
       // Talking over the ask is a no, whether the ask is still being spoken or not.
       if (frame.kind === "interrupted") return finish("denied");

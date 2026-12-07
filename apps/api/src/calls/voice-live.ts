@@ -6,8 +6,8 @@ import type { Context, Hono } from "hono";
 import type { WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
-import type { VoiceDeps } from "./voice.js";
 import { attachLivePipe, callerOwnsCall } from "./live-session.js";
+import type { VoiceDeps } from "./voice.js";
 
 const LIVE_SAMPLE_RATE = 16000;
 
@@ -70,7 +70,7 @@ async function liveEvents(
   }
   return {
     onOpen(_event, ws) {
-      const attached = attachLivePipe(callId, (frame) => {
+      const attached = attachLivePipe(callId, botId, (frame) => {
         if (ws.readyState !== 1) return;
         if (frame.kind === "audio") {
           const bytes = new Uint8Array(frame.pcm.byteLength);
