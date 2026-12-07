@@ -103,10 +103,9 @@ final class LiveAudioSession: NSObject {
     // Must be set while the engine is stopped. Voice processing asserts rather than
     // throwing when it cannot be created (a machine with no usable input), so it is only
     // asked of a session that reports one; without it the call simply runs unprocessed.
-    // Preparing first forces the graph to negotiate a hardware format; without it the
-    // input node can report 0 Hz indefinitely on some sessions.
-    engine.prepare()
-    let preFormat = waitForInputFormat()
+    // No prepare yet: preparing a graph with no valid input format locks that in, and
+    // voice processing is what forces a real one to exist.
+    let preFormat = engine.inputNode.outputFormat(forBus: 0)
     NSLog(
       "[LiveAudio] pre-processing format %@, isInputAvailable %d",
       preFormat.debugDescription,
