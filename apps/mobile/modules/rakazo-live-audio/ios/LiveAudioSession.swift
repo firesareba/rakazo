@@ -93,16 +93,19 @@ final class LiveAudioSession: NSObject {
     // they mix into the main mixer for free, and stopping one cannot stop another. The
     // connection names the pipe's format: with none named, the player node has no format
     // of its own yet and the engine asserts instead of negotiating.
+    NSLog("[LiveAudio] connecting %d player(s)", botIds.isEmpty ? 1 : botIds.count)
     for botId in (botIds.isEmpty ? [""] : botIds) {
       let player = AVAudioPlayerNode()
       engine.attach(player)
       engine.connect(player, to: engine.mainMixerNode, format: downFormat)
       players[botId] = player
     }
+    NSLog("[LiveAudio] players connected; enabling voice processing")
     // Must be set while the engine is stopped.
     try engine.inputNode.setVoiceProcessingEnabled(true)
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
+    NSLog("[LiveAudio] voice processing on; reading capture format")
     let capturedFormat = engine.inputNode.outputFormat(forBus: 0)
     // Voice processing decides this from the hardware, and a machine with no usable input
     // hands back an empty one. Building a buffer or a converter from it aborts the process,
