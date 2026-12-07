@@ -514,8 +514,13 @@ export function createGroupRepos(prisma: PrismaClient) {
         ) {
           throw new IsolationError();
         }
-        const activeMembers = current.members.filter((member) => member.bot.archivedAt === null);
-        if (input.callOrder) assertGroupCallOrder(input.callOrder, activeMembers);
+        // The order is for the roster this save leaves behind, not the one it replaces.
+        const nextActiveMembers = members
+          ? members.map((member) => ({ botId: member.botId }))
+          : current.members
+              .filter((member) => member.bot.archivedAt === null)
+              .map((member) => ({ botId: member.botId }));
+        if (input.callOrder) assertGroupCallOrder(input.callOrder, nextActiveMembers);
         const nextBotIds = new Set(
           members?.map((member) => member.botId) ?? current.members.map((member) => member.botId),
         );

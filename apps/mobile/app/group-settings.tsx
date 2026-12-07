@@ -1,12 +1,18 @@
 import { useLingui } from "@lingui/react/macro";
-import { GROUP_MEMBER_MAX, GROUP_MEMBER_MIN, GROUP_NAME_MAX_LENGTH } from "@rakazo/contracts";
+import {
+  GROUP_CALL_ROLE_MAX_LENGTH,
+  GROUP_MEMBER_MAX,
+  GROUP_MEMBER_MIN,
+  GROUP_NAME_MAX_LENGTH,
+} from "@rakazo/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useContext, useEffect, useRef, useState } from "react";
-import { ScrollView, Text, TextInput } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { BotMemberPicker } from "../components/bots/bot-member-picker";
 import { glassHeaderOptions } from "../components/native/glass-title";
 import { NativeActionButton } from "../components/native/native-action-button";
+import { NativeSymbol } from "../components/native/native-symbol";
 import { selectedSpaceId } from "../lib/api/api";
 import type { MobileBot, MobileGroup } from "../lib/api/mobile-types";
 import { errorText } from "../lib/api/user-error";
@@ -43,6 +49,9 @@ export default function GroupSettingsScreen() {
   // The group as last read, which edits made since are kept over.
   const baseline = useRef<MobileGroup | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  /** The order members hold the floor on a call, highest first, as this visit edits it. */
+  const [callOrder, setCallOrder] = useState<string[]>([]);
+  const [callRoles, setCallRoles] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState(false);
   const readError = groupsQuery.error ?? botsQuery.error;
   const loadError = readError
@@ -87,7 +96,14 @@ export default function GroupSettingsScreen() {
     const previousMembers = new Set(previous?.members.map((member) => member.botId));
     // Another group opened in place starts from its own read, not the previous group's edits.
     const initial = previous?.id !== nextGroup.id;
-    if (initial) deselected.current.clear();
+    if (initial) {
+      deselected.current.clear();
+      const ordered = [...nextGroup.members].sort(
+        (left, right) => (left.callRank ?? Infinity) - (right.callRank ?? Infinity),
+      );
+      setCallOrder(ordered.map((member) => member.botId));
+      setCallRoles(Object.fromEntries(ordered.map((member) => [member.botId, member.callRole])));
+    }
     const previousName = previous?.name;
     baseline.current = nextGroup;
     setGroup(nextGroup);
@@ -120,10 +136,16 @@ export default function GroupSettingsScreen() {
   const saving = useSave({
     target,
     save: async (
-      input: { groupId: string; name?: string; botIds?: string[]; expectedBotIds?: string[] },
+      input: {
+        groupId: string;
+        name?: string;
+        botIds?: string[];
+        expectedBotIds?: string[];
+        callOrder?: { botId: string; callRank: number; callRole: string }[];
+      },
       send,
     ) => {
-      if (input.name || input.botIds) await send("groups/update", input);
+      if (input.name || input.botIds || input.callOrder) await send("groups/update", input);
     },
     onSaved: () => router.back(),
     // Each failed save is read out, so a repeat of the same failure is heard again.
@@ -143,6 +165,30 @@ export default function GroupSettingsScreen() {
     closesScreen: true,
   });
 
+  /** The order being edited, reconciled with the members currently selected. */
+  const orderedSelected = [
+    ...callOrder.filter((id) => selected.includes(id)),
+    ...selected.filter((id) => !callOrder.includes(id)),
+  ];
+
+  function moveInCallOrder(botId: string, delta: number) {
+    setCallOrder((current) => {
+      const order = [
+        ...current.filter((id) => selected.includes(id)),
+        ...selected.filter((id) => !current.includes(id)),
+      ];
+      const index = order.indexOf(botId);
+      const next = index + delta;
+      if (index < 0 || next < 0 || next >= order.length) return current;
+      const moving = order[index];
+      const displaced = order[next];
+      if (!moving || !displaced) return current;
+      order[index] = displaced;
+      order[next] = moving;
+      return order;
+    });
+  }
+
   function save() {
     if (!groupId || !group) return;
     const input: {
@@ -150,6 +196,7 @@ export default function GroupSettingsScreen() {
       name?: string;
       botIds?: string[];
       expectedBotIds?: string[];
+      callOrder?: { botId: string; callRank: number; callRole: string }[];
     } = { groupId };
     if (name.trim() !== group.name) input.name = name.trim();
     const memberIds = group.members.map((member) => member.botId).join(",");
@@ -157,6 +204,19 @@ export default function GroupSettingsScreen() {
       input.botIds = selected;
       input.expectedBotIds = group.members.map((member) => member.botId);
     }
+    const desired = orderedSelected.map((botId, index) => ({
+      botId,
+      callRank: index + 1,
+      callRole: (callRoles[botId] ?? "").trim(),
+    }));
+    const byId = new Map(group.members.map((member) => [member.botId, member]));
+    const orderChanged =
+      desired.length !== group.members.length ||
+      desired.some((entry) => {
+        const member = byId.get(entry.botId);
+        return !member || member.callRank !== entry.callRank || member.callRole !== entry.callRole;
+      });
+    if (orderChanged) input.callOrder = desired;
     saving.run(input);
   }
 
@@ -209,6 +269,88 @@ export default function GroupSettingsScreen() {
             }
             disabled={pending}
           />
+        ) : null}
+        {group && orderedSelected.length ? (
+          <View style={{ marginTop: 24 }}>
+            <Text style={{ color: tokens.mutedForeground, fontSize: 14 }}>{t`Call order`}</Text>
+            <Text style={{ color: tokens.mutedForeground, fontSize: 13, marginTop: 4 }}>
+              {t`Who speaks first on a group call, and what each of them leads.`}
+            </Text>
+            <View
+              style={{
+                marginTop: 8,
+                backgroundColor: native.fill,
+                borderRadius: 11,
+                paddingHorizontal: 14,
+                paddingVertical: 6,
+              }}
+            >
+              {orderedSelected.map((botId, index) => {
+                const member =
+                  group.members.find((candidate) => candidate.botId === botId) ??
+                  bots.find((candidate) => candidate.id === botId);
+                const memberName = member?.name ?? botId;
+                return (
+                  <View
+                    key={botId}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      paddingVertical: 8,
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={{ color: tokens.mutedForeground, width: 22 }}>{index + 1}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: tokens.foreground, fontSize: 16 }}>{memberName}</Text>
+                      <TextInput
+                        accessibilityLabel={`${memberName}, ${t`Call role`}`}
+                        value={callRoles[botId] ?? ""}
+                        onChangeText={(value) =>
+                          setCallRoles((current) => ({ ...current, [botId]: value }))
+                        }
+                        maxLength={GROUP_CALL_ROLE_MAX_LENGTH}
+                        placeholder={t`Head of research`}
+                        placeholderTextColor={tokens.mutedForeground}
+                        editable={!pending}
+                        style={{ color: tokens.foreground, fontSize: 14, paddingVertical: 2 }}
+                      />
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${memberName}: ${t`Move up`}`}
+                      disabled={pending || index === 0}
+                      hitSlop={8}
+                      onPress={() => moveInCallOrder(botId, -1)}
+                    >
+                      <NativeSymbol
+                        ios="chevron.up"
+                        android="chevron-up"
+                        color={index === 0 ? tokens.mutedForeground : tokens.foreground}
+                      />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${memberName}: ${t`Move down`}`}
+                      disabled={pending || index === orderedSelected.length - 1}
+                      hitSlop={8}
+                      onPress={() => moveInCallOrder(botId, 1)}
+                    >
+                      <NativeSymbol
+                        ios="chevron.down"
+                        android="chevron-down"
+                        color={
+                          index === orderedSelected.length - 1
+                            ? tokens.mutedForeground
+                            : tokens.foreground
+                        }
+                      />
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
         ) : null}
         {error || loadError ? (
           <Text accessibilityRole="alert" style={{ color: tokens.destructive, marginTop: 12 }}>
