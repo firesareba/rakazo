@@ -151,7 +151,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
   const call = useCallSession();
   const rootAvoidsKeyboard = useContext(CallKeyboardContext);
   const contentBottomInset = useContentBottomInset();
-  const onCall = Boolean(botId) && call?.botId === botId;
+  const onCall = groupId ? call?.groupId === groupId : Boolean(botId) && call?.botId === botId;
   useDeviceCalendar(botId, focused && !readOnly && !inGroup && !onCall);
   // The composer floats over the list, which scrolls underneath; this keeps the newest message
   // clear of it. A read-only chat has no composer.
@@ -455,11 +455,14 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
 
   const { startVoiceCall, openBotChat } = useThreadVoiceCall({
     botId,
+    groupId,
+    groupMembers: snap?.members,
     readOnly,
     displayName,
     mentionBots,
     mentionBotsRef,
     activeBotId,
+    activeGroupId,
   });
 
   const { runError, normalizedRunError, runErrorAction, retry, detailsOpen, setDetailsOpen } =
@@ -711,6 +714,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
                 (attachment) => attachment.id,
               )}
               botId={botId}
+              canCall={Boolean(botId || groupId)}
               onCall={onCall}
               sending={attachments.shareImporting}
               styles={styles}

@@ -40,6 +40,10 @@ export type CallPhase = "listening" | "thinking" | "speaking";
 
 export type CallState = {
   botId: string;
+  /** The group this call belongs to, when it is a group call. */
+  groupId?: string;
+  /** Everyone on the call, in call order; absent on a one-to-one call. */
+  participants?: Array<{ botId: string; name: string }>;
   botName: string;
   botColor: string;
   botAvatarSet?: BotAvatarSet;
@@ -210,6 +214,8 @@ export function startCall(
   // provider is fine as long as the device recognises speech itself.
   call: {
     botId: string;
+    groupId?: string;
+    participants?: Array<{ botId: string; name: string }>;
     botName: string;
     botColor?: string;
     botAvatarSet?: BotAvatarSet;
@@ -231,7 +237,7 @@ export function startCall(
   callSessionGeneration = currentSessionGeneration();
   callId = call.answered?.callId ?? newClientId();
   autoLanguage = call.autoLanguage === true;
-  deps = { ...ownDeps(call.requestContext, autoLanguage), ...overrides };
+  deps = { ...ownDeps(call.requestContext, autoLanguage, call.groupId), ...overrides };
   liveApi = call.requestContext;
   pipeOwnsAudioSession = ownsCallAudioSession(call);
   switchBot = call.switchBot;
@@ -245,6 +251,8 @@ export function startCall(
   streamRunId = null;
   state = {
     botId: call.botId,
+    groupId: call.groupId,
+    participants: call.participants,
     botName: call.botName,
     botColor: call.botColor ?? "",
     botAvatarSet: call.botAvatarSet,
@@ -456,7 +464,9 @@ function startLivePipe(): void {
     if (liveApi) void listen();
     return;
   }
+  if (!state) return;
   const api = liveApi;
+  const botIds = state.participants?.map((participant) => participant.botId) ?? [state.botId];
   const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
   // Deferred so tests and unsupported platforms never load the native module; a failure
   // leaves the call on its turn loop rather than an unhandled rejection.
@@ -471,7 +481,12 @@ function startLivePipe(): void {
       if (!module) return;
       void module
         .startLiveAudio(
-          { url, headers: api.headers, ownsAudioSession: pipeOwnsAudioSession },
+          {
+            url,
+            headers: api.headers,
+            ownsAudioSession: pipeOwnsAudioSession,
+            botIds,
+          },
           (frame: LiveAudioFrame) => {
             if (frame.kind === "ready") set({ phase: "listening", caption: "" });
             if (frame.kind === "inputTranscript") set({ heard: frame.text });
@@ -965,10 +980,15 @@ function onCallEnded(ended: CallEnded): void {
 }
 
 /** This call's production deps; a hang-up or a newer call leaves them inert. */
-function ownDeps(requestContext?: ApiRequestContext, autoLanguage = false): CallDeps {
+function ownDeps(
+  requestContext?: ApiRequestContext,
+  autoLanguage = false,
+  groupId?: string,
+): CallDeps {
   const ownCallId = callId;
   return productionDeps({
     callId: ownCallId,
+    groupId,
     autoLanguage,
     generation: callSessionGeneration,
     requestContext,

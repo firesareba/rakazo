@@ -12,7 +12,8 @@ let native: RakazoLiveAudioNative | null | undefined;
 function liveAudioNative(): RakazoLiveAudioNative | null {
   if (native !== undefined) return native;
   try {
-    native = Platform.OS === "ios" ? requireNativeModule<RakazoLiveAudioNative>("RakazoLiveAudio") : null;
+    native =
+      Platform.OS === "ios" ? requireNativeModule<RakazoLiveAudioNative>("RakazoLiveAudio") : null;
   } catch {
     native = null;
   }
@@ -21,10 +22,9 @@ function liveAudioNative(): RakazoLiveAudioNative | null {
 
 /** What the native layer reports during a call. */
 export type LiveAudioFrame =
-  | { kind: "ready" }
-  | { kind: "inputTranscript" | "outputTranscript"; text: string }
-  | { kind: "turnComplete" }
-  | { kind: "interrupted" }
+  | { kind: "ready"; botId?: string }
+  | { kind: "inputTranscript" | "outputTranscript"; text: string; botId?: string }
+  | { kind: "turnComplete" | "interrupted"; botId?: string }
   | { kind: "closing" }
   | { kind: "error"; message: string };
 
@@ -38,6 +38,8 @@ export interface LiveAudioStart {
    * configuring one on top resets it. Defaults to false.
    */
   ownsAudioSession?: boolean;
+  /** The bots on this call, in call order; each gets its own player node. */
+  botIds?: string[];
 }
 
 /**
@@ -63,7 +65,12 @@ export async function startLiveAudio(
   };
   let result: string | null;
   try {
-    result = await nativeModule.start(start.url, start.headers ?? {}, start.ownsAudioSession ?? false);
+    result = await nativeModule.start(
+      start.url,
+      start.headers ?? {},
+      start.ownsAudioSession ?? false,
+      start.botIds ?? [],
+    );
   } catch {
     remove();
     onFrame({ kind: "error", message: "The live voice session could not start." });
@@ -86,6 +93,7 @@ interface RakazoLiveAudioNative {
     url: string,
     headers: Record<string, string>,
     ownsAudioSession: boolean,
+    botIds: string[],
   ): Promise<string | null>;
   stop(): void;
   addListener(name: string, listener: (event: never) => void): { remove(): void };

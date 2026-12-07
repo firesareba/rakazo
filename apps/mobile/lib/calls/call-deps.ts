@@ -46,6 +46,8 @@ const FEED_RETRY_MAX_MS = 5_000;
 /** The call a set of production deps serves, and how they hand a lost call back to the session. */
 export type CallDepsContext = {
   callId: string;
+  /** The group this call belongs to, when it is a group call. */
+  groupId?: string;
   autoLanguage: boolean;
   /** The session the call started in: a late request fails instead of going out with a newer one. */
   generation: number;
@@ -58,6 +60,7 @@ export type CallDepsContext = {
 
 export function productionDeps({
   callId: sessionCallId,
+  groupId,
   autoLanguage,
   generation,
   requestContext,
@@ -110,7 +113,7 @@ export function productionDeps({
           await rpc("threads/followUp", { botId, text, clientNonce }, { requestContext });
         }),
       ),
-    endCall: async (botId, id) => closeCall(botId, id, await callContext()),
+    endCall: async (botId, id) => closeCall(botId, id, await callContext(), groupId),
     speak: (botId, text, queue) =>
       speakReply(botId, text, speechOwner, sessionCallId, requestContext, queue),
     stopSpeaking: () => stopSpeaking(speechOwner),
@@ -124,7 +127,7 @@ export function productionDeps({
     },
     watch: (botId, onReply, onEnded, onThread) =>
       watchReplies(
-        botId,
+        groupId ? { groupId } : { botId },
         sessionCallId,
         { onReply, onEnded, onThread, onFeedLost },
         requestContext,
@@ -145,8 +148,11 @@ async function closeCall(
   botId: string,
   id: string,
   requestContext: ApiRequestContext,
+  groupId?: string,
 ): Promise<void> {
-  await rpc("threads/endCall", { botId, callId: id }, { requestContext });
+  await rpc("threads/endCall", groupId ? { groupId, callId: id } : { botId, callId: id }, {
+    requestContext,
+  });
 }
 
 async function speakReply(
@@ -165,7 +171,7 @@ async function speakReply(
 
 /** Live feed for the bot on the call, independent of whichever thread is on screen. */
 function watchReplies(
-  botId: string,
+  target: { botId: string } | { groupId: string },
   watchedCallId: string,
   feed: {
     onReply: (messageId: string, text: string, runId?: string) => void;
@@ -191,17 +197,16 @@ function watchReplies(
     while (!controller.signal.aborted) {
       try {
         if (!snapshot) {
-          snapshot = await rpc(
-            "threads/get",
-            { botId },
-            { signal: controller.signal, requestContext },
-          );
+          snapshot = await rpc("threads/get", target, {
+            signal: controller.signal,
+            requestContext,
+          });
           lastSeen = latestSpokenCallReply(snapshot.messages, watchedCallId)?.id ?? null;
           cursor = snapshot.cursor ?? 0;
           onThread(snapshot);
         }
         await subscribeThread(
-          { botId },
+          target,
           cursor,
           (event) => {
             if (typeof event.seq === "number") cursor = event.seq;

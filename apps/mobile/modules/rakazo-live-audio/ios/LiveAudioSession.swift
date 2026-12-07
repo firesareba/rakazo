@@ -25,10 +25,10 @@ final class LiveAudioSession: NSObject {
 
   /// Everything the native layer can tell JS about the call.
   enum Frame {
-    case ready
-    case inputTranscript(String), outputTranscript(String)
-    case turnComplete
-    case interrupted
+    case ready(botId: String)
+    case inputTranscript(String, botId: String), outputTranscript(String, botId: String)
+    case turnComplete(botId: String)
+    case interrupted(botId: String)
     case closing, closed(String?)
     case error(String)
   }
@@ -38,11 +38,14 @@ final class LiveAudioSession: NSObject {
   private let url: URL
   private let headers: [String: String]
   private let ownsAudioSession: Bool
+  /// The bots on this call, in call order; each gets its own player node.
+  private let botIds: [String]
 
   private var session: URLSession?
   private var socket: URLSessionWebSocketTask?
   private var engine = AVAudioEngine()
-  private var player = AVAudioPlayerNode()
+  /// One player per participant, keyed by bot id; "" is the single unnamed pipe.
+  private var players: [String: AVAudioPlayerNode] = [:]
   /// The microphone's hardware format, which voice processing dictates.
   private var inputFormat: AVAudioFormat?
   /// Converts that format to the pipe's, off the render thread.
@@ -50,7 +53,7 @@ final class LiveAudioSession: NSObject {
   /// Serial, so one conversion runs at a time and the converter is never used twice over.
   private let upQueue = DispatchQueue(label: "rakazo.live-audio.capture")
   private var upCarry = Data()
-  private var nextSampleTime: Int64?
+  private var nextSampleTimes: [String: Int64] = [:]
   private var playing = false
   private var stopped = false
 
@@ -59,10 +62,11 @@ final class LiveAudioSession: NSObject {
   /// Chunk the mic into 64 ms frames, matching the web pipe's cadence.
   private static let upChunkFrames = 1024
 
-  init(url: URL, headers: [String: String], ownsAudioSession: Bool) {
+  init(url: URL, headers: [String: String], ownsAudioSession: Bool, botIds: [String] = []) {
     self.url = url
     self.headers = headers
     self.ownsAudioSession = ownsAudioSession
+    self.botIds = botIds
     super.init()
   }
 
@@ -84,11 +88,16 @@ final class LiveAudioSession: NSObject {
       commonFormat: .pcmFormatInt16, sampleRate: Self.upSampleRate, channels: 1, interleaved: true
     )!
     // The playback graph goes in before voice processing is enabled, so the voice-processing
-    // unit sees the output bus as the echo it has to cancel.
-    engine.attach(player)
+    // unit sees the output bus as the echo it has to cancel. One player per participant:
+    // they mix into the main mixer for free, and stopping one cannot stop another.
     // nil lets the engine pick a format both nodes accept; naming the pipe's rate here is
     // refused before the engine has prepared an output format of its own.
-    engine.connect(player, to: engine.mainMixerNode, format: nil)
+    for botId in (botIds.isEmpty ? [""] : botIds) {
+      let player = AVAudioPlayerNode()
+      engine.attach(player)
+      engine.connect(player, to: engine.mainMixerNode, format: nil)
+      players[botId] = player
+    }
     // Must be set while the engine is stopped.
     try engine.inputNode.setVoiceProcessingEnabled(true)
     // Voice processing decides the capture format from the hardware, and the input node's
@@ -127,11 +136,12 @@ final class LiveAudioSession: NSObject {
     playing = false
     socket?.cancel(with: .normalClosure, reason: nil)
     socket = nil
-    player.stop()
+    for player in players.values { player.stop() }
     engine.stop()
     engine.inputNode.removeTap(onBus: 0)
-    engine.detach(player)
-    nextSampleTime = nil
+    for player in players.values { engine.detach(player) }
+    players.removeAll()
+    nextSampleTimes.removeAll()
     if ownsAudioSession {
       try? AVAudioSession.sharedInstance().setActive(false)
     }
@@ -239,8 +249,14 @@ final class LiveAudioSession: NSObject {
 
   // MARK: Playback down
 
-  private func onAudioChunk(_ data: Data) {
-    guard playing else { return }
+  /// The player for one participant, or the only player when the pipe is untagged.
+  private func playerNode(for botId: String) -> AVAudioPlayerNode? {
+    if let player = players[botId] { return player }
+    return players.count == 1 ? players.values.first : nil
+  }
+
+  private func onAudioChunk(_ data: Data, botId: String = "") {
+    guard playing, let player = playerNode(for: botId) else { return }
     let downFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: Self.downSampleRate, channels: 1, interleaved: true
     )!
@@ -253,22 +269,24 @@ final class LiveAudioSession: NSObject {
 
     // The player node is connected at the pipe's rate, so the engine converts to the output
     // hardware itself: nothing here resamples.
+    let key = botId.isEmpty ? "" : botId
     let rate = downFormat.sampleRate
     let now = player.lastRenderTime
       .flatMap { player.playerTime(forNodeTime: $0).flatMap { $0.sampleTime } }
-      ?? nextSampleTime
+      ?? nextSampleTimes[key]
       ?? 0
     let lead = Int64(0.02 * rate)
-    let start = max(nextSampleTime ?? now, now + lead)
+    let start = max(nextSampleTimes[key] ?? now, now + lead)
     let when = AVAudioTime(sampleTime: start, atRate: rate)
     player.scheduleBuffer(chunk, at: when, completionHandler: nil)
-    nextSampleTime = start + Int64(chunk.frameLength)
+    nextSampleTimes[key] = start + Int64(chunk.frameLength)
     player.play()
   }
 
-  private func flush() {
+  private func flush(botId: String = "") {
+    guard let player = playerNode(for: botId) else { return }
     player.stop()
-    nextSampleTime = nil
+    nextSampleTimes[botId] = nil
   }
 
   // MARK: Socket
@@ -297,12 +315,18 @@ final class LiveAudioSession: NSObject {
       let data = text.data(using: .utf8),
       let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return }
+    let botId = frame["botId"] as? String ?? ""
     switch frame["type"] as? String {
-    case "ready": onFrame?(.ready)
-    case "inputTranscript": onFrame?(.inputTranscript(frame["text"] as? String ?? ""))
-    case "outputTranscript": onFrame?(.outputTranscript(frame["text"] as? String ?? ""))
-    case "turnComplete": onFrame?(.turnComplete)
-    case "interrupted": flush(); onFrame?(.interrupted)
+    case "ready": onFrame?(.ready(botId: botId))
+    case "audio":
+      // A group call's audio arrives tagged and encoded; a lone call's arrives binary.
+      if let encoded = frame["data"] as? String, let data = Data(base64Encoded: encoded) {
+        onAudioChunk(data, botId: botId)
+      }
+    case "inputTranscript": onFrame?(.inputTranscript(frame["text"] as? String ?? "", botId: botId))
+    case "outputTranscript": onFrame?(.outputTranscript(frame["text"] as? String ?? "", botId: botId))
+    case "turnComplete": onFrame?(.turnComplete(botId: botId))
+    case "interrupted": flush(botId: botId); onFrame?(.interrupted(botId: botId))
     case "closing": onFrame?(.closing)
     case "closed": stop()
     case "error": onFrame?(.error(frame["message"] as? String ?? ""))

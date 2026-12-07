@@ -173,13 +173,19 @@ export function useSpeakMessages({
 /** Starts a voice call with the chat's bot, and answers when another bot's call put the caller through. */
 export function useThreadVoiceCall({
   botId,
+  groupId,
+  groupMembers,
   readOnly,
   displayName,
   mentionBots,
   mentionBotsRef,
   activeBotId,
+  activeGroupId,
 }: {
   botId?: string;
+  groupId?: string;
+  /** The group's members with their call order, when this chat is a group. */
+  groupMembers?: MobileSnapshot["members"];
   readOnly: boolean;
   displayName?: string;
   mentionBots: MobileBot[];
@@ -187,6 +193,8 @@ export function useThreadVoiceCall({
   mentionBotsRef: RefObject<MobileBot[]>;
   /** The bot whose chat is open now. */
   activeBotId: RefObject<string | undefined>;
+  /** The group whose chat is open now. */
+  activeGroupId?: RefObject<string | undefined>;
 }) {
   const { t } = useLingui();
   const router = useRouter();
@@ -211,14 +219,22 @@ export function useThreadVoiceCall({
    */
   async function startVoiceCall(switchedHere = false, setupSession = currentSessionGeneration()) {
     if (readOnly) return;
-    const targetBotId = botId;
+    // In a group the highest-ranked member leads the call's presentation; every member's
+    // session opens server-side.
+    const membersInCallOrder = groupId
+      ? [...(groupMembers ?? [])].sort(
+          (left, right) => (left.callRank ?? Infinity) - (right.callRank ?? Infinity),
+        )
+      : [];
+    const representative = membersInCallOrder[0];
+    const targetBotId = botId ?? representative?.botId;
     if (!targetBotId || voiceCallStarting.current) return;
     voiceCallStarting.current = true;
     const loadVoiceStatus = () => rpc("voice/status");
     const spaceId = selectedSpaceId();
     // A late answer must not act on another chat or a newer sign-in.
     const stillHere = () =>
-      activeBotId.current === targetBotId &&
+      (groupId ? activeGroupId?.current === groupId : activeBotId.current === targetBotId) &&
       setupSession === currentSessionGeneration() &&
       selectedSpaceId() === spaceId;
     try {
@@ -275,26 +291,38 @@ export function useThreadVoiceCall({
       // than an ordinary request, so this one waits for it.
       const opened = await rpc(
         "threads/startCall",
-        { botId: targetBotId },
+        groupId ? { groupId } : { botId: targetBotId },
         { requestContext, timeoutMs: CALL_DIAL_TIMEOUT_MS },
       );
       if (!stillHere()) return;
       const startedCallId = startCall({
         botId: targetBotId,
+        groupId,
+        participants: groupId
+          ? membersInCallOrder.map((member) => ({ botId: member.botId, name: member.name }))
+          : undefined,
         botName,
-        botColor: mentionBots.find((bot) => bot.id === targetBotId)?.color,
-        botAvatarSet: mentionBots.find((bot) => bot.id === targetBotId)?.avatarSet,
+        botColor: representative?.color ?? mentionBots.find((bot) => bot.id === targetBotId)?.color,
+        botAvatarSet:
+          representative?.avatarSet ?? mentionBots.find((bot) => bot.id === targetBotId)?.avatarSet,
         transcribe: plan.transcribe,
         autoLanguage,
-        greeting: greet ? callGreeting(botName, callerName, switchedHere) : undefined,
+        // A group call has no single voice to greet with; its members answer the caller.
+        greeting: groupId
+          ? undefined
+          : greet
+            ? callGreeting(botName, callerName, switchedHere)
+            : undefined,
         session: setupSession,
         answered: { callId: opened.callId },
         requestContext,
-        switchBot: (text) => {
-          const target = findSwitchTarget(text, mentionBotsRef.current);
-          if (!target || target.id === targetBotId) return undefined;
-          return { name: target.name, ring: () => openBotChat(target, true) };
-        },
+        switchBot: groupId
+          ? undefined
+          : (text) => {
+              const target = findSwitchTarget(text, mentionBotsRef.current);
+              if (!target || target.id === targetBotId) return undefined;
+              return { name: target.name, ring: () => openBotChat(target, true) };
+            },
       });
       if (!startedCallId) return;
       if (plan.kind === "device" && !autoLanguage) {

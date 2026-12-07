@@ -9,7 +9,7 @@ const LIVE_INPUT_RATE = 16000;
 /** The rate the provider speaks at; chunks are decoded and played back. */
 const LIVE_OUTPUT_SAMPLE_RATE = 24000;
 
-export type LiveTranscript = { side: "user" | "model"; text: string };
+export type LiveTranscript = { side: "user" | "model"; text: string; botId?: string };
 
 export interface LiveCallHandlers {
   onReady?(provider: string, voiceId: string): void;
@@ -44,7 +44,7 @@ export function liveCallWithAudio(
 
   socket.onmessage = (event: MessageEvent) => {
     if (typeof event.data === "string") {
-      handleFrame(JSON.parse(event.data) as Record<string, unknown>, handlers);
+      handleFrame(JSON.parse(event.data) as Record<string, unknown>, handlers, player);
       return;
     }
     player.push(new Uint8Array(event.data as ArrayBuffer));
@@ -73,16 +73,27 @@ export function liveCallWithAudio(
   };
 }
 
-function handleFrame(frame: Record<string, unknown>, handlers: LiveCallHandlers): void {
+function handleFrame(
+  frame: Record<string, unknown>,
+  handlers: LiveCallHandlers,
+  player?: LiveAudioPlayer,
+): void {
+  const botId = typeof frame.botId === "string" ? frame.botId : undefined;
   switch (frame.type) {
     case "ready":
       handlers.onReady?.(String(frame.provider), String(frame.voiceId));
       break;
+    case "audio":
+      // A group call's audio arrives tagged and encoded, one timeline per bot.
+      if (player && typeof frame.data === "string") {
+        player.push(pcmFromBase64(frame.data), botId ?? "");
+      }
+      break;
     case "inputTranscript":
-      handlers.onTranscript?.({ side: "user", text: String(frame.text) });
+      handlers.onTranscript?.({ side: "user", text: String(frame.text), botId });
       break;
     case "outputTranscript":
-      handlers.onTranscript?.({ side: "model", text: String(frame.text) });
+      handlers.onTranscript?.({ side: "model", text: String(frame.text), botId });
       break;
     case "turnComplete":
       handlers.onTurnComplete?.();
@@ -104,7 +115,8 @@ function handleFrame(frame: Record<string, unknown>, handlers: LiveCallHandlers)
 /** Plays back the provider's audio chunks without gaps, and stops on a moment's notice. */
 export class LiveAudioPlayer {
   private context?: AudioContext;
-  private nextStart = 0;
+  /** One playback timeline per bot, so participants can overlap without queuing behind each other. */
+  private nextStarts = new Map<string, number>();
   private closed = false;
 
   private audioContext(): AudioContext {
@@ -112,26 +124,27 @@ export class LiveAudioPlayer {
     return this.context;
   }
 
-  push(pcm: Uint8Array): void {
+  push(pcm: Uint8Array, botId = ""): void {
     if (this.closed) return;
-    void this.play(pcm);
+    void this.play(pcm, botId);
   }
 
-  private async play(pcm: Uint8Array): Promise<void> {
+  private async play(pcm: Uint8Array, botId: string): Promise<void> {
     const context = this.audioContext();
     const wav = pcmToWavBytes(pcm);
     const buffer = await context.decodeAudioData(wav.buffer as ArrayBuffer);
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
-    const at = Math.max(context.currentTime, this.nextStart);
+    const at = Math.max(context.currentTime, this.nextStarts.get(botId) ?? 0);
     source.start(at);
-    this.nextStart = at + buffer.duration;
+    this.nextStarts.set(botId, at + buffer.duration);
   }
 
   /** Stops scheduling anything further; already playing audio ends on its own. */
-  flush(): void {
-    this.nextStart = 0;
+  flush(botId?: string): void {
+    if (botId === undefined) this.nextStarts.clear();
+    else this.nextStarts.delete(botId);
   }
 
   close(): void {
@@ -139,6 +152,14 @@ export class LiveAudioPlayer {
     this.flush();
     void this.context?.close();
   }
+}
+
+/** A group call's tagged audio chunk, base64 on the wire. */
+function pcmFromBase64(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
 /** Raw 16-bit PCM as a playable WAV buffer, since decodeAudioData needs a container. */

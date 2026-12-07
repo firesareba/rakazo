@@ -17,7 +17,7 @@ public class RakazoLiveAudioModule: Module {
     /// Async on purpose: configuring the audio session and starting the engine are
     /// CoreAudio calls that can block, and a synchronous bridge call that blocks takes the
     /// process down with the audio server rather than throwing.
-    AsyncFunction("start") { (url: String, headers: [String: String], ownsAudioSession: Bool, promise: Promise) in
+    AsyncFunction("start") { (url: String, headers: [String: String], ownsAudioSession: Bool, botIds: [String], promise: Promise) in
       guard self.session == nil else {
         promise.resolve("already-starting")
         return
@@ -27,14 +27,20 @@ public class RakazoLiveAudioModule: Module {
         promise.resolve("invalid")
         return
       }
-      let session = LiveAudioSession(url: parsed, headers: headers, ownsAudioSession: ownsAudioSession)
+      let session = LiveAudioSession(
+        url: parsed, headers: headers, ownsAudioSession: ownsAudioSession, botIds: botIds
+      )
       session.onFrame = { [weak self, weak session] frame in
         switch frame {
-        case .ready: self?.emit(event: "onFrame", payload: ["kind": "ready"])
-        case .inputTranscript(let text): self?.emit(event: "onFrame", payload: ["kind": "inputTranscript", "text": text])
-        case .outputTranscript(let text): self?.emit(event: "onFrame", payload: ["kind": "outputTranscript", "text": text])
-        case .turnComplete: self?.emit(event: "onFrame", payload: ["kind": "turnComplete"])
-        case .interrupted: self?.emit(event: "onFrame", payload: ["kind": "interrupted"])
+        case .ready(let botId): self?.emit(event: "onFrame", payload: ["kind": "ready", "botId": botId])
+        case .inputTranscript(let text, let botId):
+          self?.emit(event: "onFrame", payload: ["kind": "inputTranscript", "text": text, "botId": botId])
+        case .outputTranscript(let text, let botId):
+          self?.emit(event: "onFrame", payload: ["kind": "outputTranscript", "text": text, "botId": botId])
+        case .turnComplete(let botId):
+          self?.emit(event: "onFrame", payload: ["kind": "turnComplete", "botId": botId])
+        case .interrupted(let botId):
+          self?.emit(event: "onFrame", payload: ["kind": "interrupted", "botId": botId])
         case .closing: self?.emit(event: "onFrame", payload: ["kind": "closing"])
         case .closed(let reason): self?.emit(event: "onClosed", payload: ["reason": reason ?? ""])
         case .error(let message): self?.emit(event: "onFrame", payload: ["kind": "error", "message": message])

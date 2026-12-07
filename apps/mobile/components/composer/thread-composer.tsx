@@ -94,6 +94,8 @@ type ThreadComposerProps = {
   replyQuotes: ReplyQuoteInput[];
   attachmentIds: string[];
   botId?: string;
+  /** Whether this chat can be called: its bot one-to-one, or its group as a whole. */
+  canCall?: boolean;
   onCall: boolean;
   sending: boolean;
   styles: { composerFill: ViewStyle };
@@ -119,6 +121,7 @@ export function ThreadComposer({
   replyQuotes,
   attachmentIds,
   botId,
+  canCall,
   onCall,
   sending,
   styles,
@@ -944,7 +947,7 @@ export function ThreadComposer({
                   </View>
                 </Pressable>
               )}
-              {botId && !onCall ? (
+              {(canCall ?? Boolean(botId)) && !onCall ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t`Call`}
