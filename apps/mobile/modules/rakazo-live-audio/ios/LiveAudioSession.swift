@@ -103,7 +103,7 @@ final class LiveAudioSession: NSObject {
     // Must be set while the engine is stopped. Voice processing asserts rather than
     // throwing when it cannot be created (a machine with no usable input), so it is only
     // asked of a session that reports one; without it the call simply runs unprocessed.
-    let preFormat = engine.inputNode.outputFormat(forBus: 0)
+    let preFormat = waitForInputFormat()
     NSLog(
       "[LiveAudio] pre-processing format %@, isInputAvailable %d",
       preFormat.debugDescription,
@@ -117,8 +117,8 @@ final class LiveAudioSession: NSObject {
     NSLog("[LiveAudio] voice processing %@", engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")
     // Voice processing decides the capture format from the hardware, and the input node's
     // tap and connections must take it as it is: asking for any other is refused outright.
-    NSLog("[LiveAudio] voice processing on; reading capture format")
-    let capturedFormat = engine.inputNode.outputFormat(forBus: 0)
+    NSLog("[LiveAudio] reading capture format")
+    let capturedFormat = waitForInputFormat()
     // Voice processing decides this from the hardware, and a machine with no usable input
     // hands back an empty one. Building a buffer or a converter from it aborts the process,
     // so the call fails here instead, where it can be reported.
@@ -149,6 +149,23 @@ final class LiveAudioSession: NSObject {
     configureCapture(inputFormat: capturedFormat)
     engine.prepare()
     try engine.start()
+  }
+
+  /**
+   * The input node's format, once the session has settled enough to report one. It reads
+   * as 0 Hz until the audio route exists, which varies from call to call, so the first
+   * reading is not evidence about the hardware.
+   */
+  private func waitForInputFormat() -> AVAudioFormat {
+    var format = engine.inputNode.outputFormat(forBus: 0)
+    for _ in 0..<50 {
+      if format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount >= 1 {
+        return format
+      }
+      Thread.sleep(forTimeInterval: 0.02)
+      format = engine.inputNode.outputFormat(forBus: 0)
+    }
+    return format
   }
 
   func stop() {
