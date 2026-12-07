@@ -57,6 +57,8 @@ final class LiveAudioSession: NSObject {
   private var playing = false
   private var stopped = false
   private var loggedConversionFailure = false
+  private var loggedFirstBuffer = false
+  private var loggedFirstSend = false
 
   private static let upSampleRate = 16_000.0
   private static let downSampleRate = 24_000.0
@@ -392,11 +394,40 @@ final class LiveAudioSession: NSObject {
       }
       return
     }
+    if !loggedFirstBuffer {
+      loggedFirstBuffer = true
+      NSLog(
+        "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
+        peakLevel(of: channels, format: inputFormat),
+        frameLength,
+        destination.frameLength
+      )
+    }
     upCarry.append(pcm16Bytes(of: destination))
     while upCarry.count >= Self.upChunkFrames * 2 {
       let chunk = upCarry.prefix(Self.upChunkFrames * 2)
       upCarry.removeFirst(Self.upChunkFrames * 2)
       socket?.send(.data(Data(chunk))) { _ in }
+      if !loggedFirstSend {
+        loggedFirstSend = true
+        NSLog("[LiveAudio] microphone audio sending")
+      }
+    }
+  }
+
+  private func peakLevel(of channels: [Data], format: AVAudioFormat) -> Double {
+    guard let first = channels.first else { return 0 }
+    switch format.commonFormat {
+    case .pcmFormatFloat32:
+      return first.withUnsafeBytes { raw -> Double in
+        Double(raw.bindMemory(to: Float32.self).reduce(Float32(0)) { max($0, abs($1)) })
+      }
+    case .pcmFormatInt16:
+      return first.withUnsafeBytes { raw -> Double in
+        Double(raw.bindMemory(to: Int16.self).reduce(Int16(0)) { max($0, abs($1)) }) / 32_768
+      }
+    default:
+      return 0
     }
   }
 
