@@ -31,8 +31,8 @@ import { ExpectedTurnFailure } from "../voice/voice-clip";
 import { MAX_TURN_FAILURES, productionDeps } from "./call-deps";
 import { autoLanguageNeedsTranscription } from "./call-language-preference";
 import { ownsCallAudioSession } from "./call-mode";
-
 import type { CallDeps, CallEnded, CallState, CallSwitch } from "./call-session-types";
+import { LIVE_PIPE_MAX_RETRIES } from "./live-pipe";
 
 export type {
   CallDeps,
@@ -91,6 +91,8 @@ let micOpen = false;
 let livePipe: { remove(): void } | undefined;
 /** The pipe is starting: the fallback microphone stays shut until it answers either way. */
 let livePipeStarting = false;
+/** A dropped socket is retried a bounded number of times before turn-based fallback. */
+let livePipeRetries = 0;
 /** The API context the pipe connects with, captured when the call starts. */
 let liveApi: ApiRequestContext | undefined;
 /** Whether this call's pipe configures the phone's audio session; CallKit may own it. */
@@ -298,6 +300,7 @@ export function endCall(): void {
   failures = 0;
   micOpen = false;
   opening = false;
+  livePipeRetries = 0;
   switchBot = undefined;
   switching = false;
   spokenMemory.clear();
@@ -390,6 +393,16 @@ async function listen(caption = ""): Promise<void> {
 
 /** Attaches this call to its live voice session: mic frames up, spoken audio back, all
  * native, with the call-side turn loop suppressed while the pipe carries the audio. */
+function scheduleLivePipeRetry(pipeCallId: string): void {
+  if (!state || callId !== pipeCallId || livePipe || livePipeStarting) return;
+  if (livePipeRetries >= LIVE_PIPE_MAX_RETRIES) {
+    void listen();
+    return;
+  }
+  livePipeRetries += 1;
+  startLivePipe();
+}
+
 function startLivePipe(): void {
   if (livePipeStarting) return;
   if (livePipe || !liveApi) {
@@ -429,7 +442,11 @@ function startLivePipe(): void {
           },
           (frame: LiveAudioFrame) => {
             if (!isCurrentCall()) return;
-            if (frame.kind === "ready") set({ phase: "listening", caption: "" });
+            if (frame.kind === "ready") {
+              livePipeRetries = 0;
+              set({ phase: "listening", caption: "" });
+            }
+            if (frame.kind === "closing") return;
             if (frame.kind === "inputTranscript") set({ heard: frame.text });
             if (frame.kind === "error") {
               livePipeStarting = false;
@@ -438,7 +455,7 @@ function startLivePipe(): void {
               });
               livePipe?.remove();
               livePipe = undefined;
-              void listen();
+              scheduleLivePipeRetry(pipeCallId);
             }
           },
           () => {
@@ -446,7 +463,7 @@ function startLivePipe(): void {
             livePipeStarting = false;
             livePipe?.remove();
             livePipe = undefined;
-            void listen();
+            scheduleLivePipeRetry(pipeCallId);
           },
         )
         .then((pipe) => {
@@ -469,7 +486,7 @@ function startLivePipe(): void {
           livePipeStarting = false;
           reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
           void bestEffort("stop the failed live audio pipe", stopLiveAudioPipe(url));
-          void listen();
+          scheduleLivePipeRetry(pipeCallId);
         });
     });
 }

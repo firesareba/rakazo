@@ -53,6 +53,7 @@ import {
   subscribe,
   toggleMute,
 } from "./call-session";
+import { LIVE_PIPE_MAX_RETRIES } from "./live-pipe";
 
 const device = vi.hoisted(() => ({ languageTag: "en-US", os: "ios" }));
 
@@ -391,6 +392,96 @@ describe("mobile call session", () => {
     expect(fake.signals).toHaveLength(0);
     firstStart.resolve(undefined);
     secondStart.resolve(undefined);
+  });
+
+  it("stays attached while the provider says it is closing the session", async () => {
+    const started = deferred<{ remove(): void } | undefined>();
+    let frame: ((frame: LiveAudioFrame) => void) | undefined;
+    vi.mocked(startLiveAudio).mockImplementationOnce((_start, onFrame) => {
+      frame = onFrame;
+      return started.promise;
+    });
+    const fake = fakes({ onDevice: true });
+    startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    const pipe = { remove: vi.fn() };
+    started.resolve(pipe);
+    await flush();
+    frame?.({ kind: "closing" });
+    await flush();
+    expect(pipe.remove).not.toHaveBeenCalled();
+    expect(fake.signals).toHaveLength(0);
+  });
+
+  it("retries a dropped live pipe before falling back", async () => {
+    const started = deferred<{ remove(): void } | undefined>();
+    const retry = deferred<{ remove(): void } | undefined>();
+    let closed: ((reason: string) => void) | undefined;
+    vi.mocked(startLiveAudio)
+      .mockImplementationOnce((_start, _onFrame, onClosed) => {
+        closed = onClosed;
+        return started.promise;
+      })
+      .mockImplementationOnce(() => retry.promise);
+    const fake = fakes({ onDevice: true });
+    startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    const pipe = { remove: vi.fn() };
+    started.resolve(pipe);
+    await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(1));
+    await flush();
+    closed?.("");
+    expect(pipe.remove).toHaveBeenCalledOnce();
+
+    // A dropped socket does not immediately hand the call to the turn loop.
+    expect(fake.signals).toHaveLength(0);
+    await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(2));
+    expect(fake.signals).toHaveLength(0);
+    retry.resolve(undefined);
+  });
+
+  it("falls back after the live pipe exhausts its retries", async () => {
+    // One shot per attempt so the module-level default mock survives this test.
+    let onFrame: ((frame: LiveAudioFrame) => void) | undefined;
+    for (let attempt = 0; attempt <= LIVE_PIPE_MAX_RETRIES; attempt += 1) {
+      vi.mocked(startLiveAudio).mockImplementationOnce((_start, frame) => {
+        onFrame = frame;
+        return Promise.resolve({ remove: vi.fn() });
+      });
+    }
+    const fake = fakes({ onDevice: true });
+    startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+
+    // Every attempt starts a pipe, then reports the same transport failure. The bounded
+    // retry budget runs out after the initial attempt and three retries.
+    for (let attempt = 0; attempt <= LIVE_PIPE_MAX_RETRIES; attempt += 1) {
+      await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(attempt + 1));
+      await flush();
+      onFrame?.({ kind: "error", message: "The live voice session could not start." });
+      await flush();
+    }
+
+    expect(startLiveAudio).toHaveBeenCalledTimes(LIVE_PIPE_MAX_RETRIES + 1);
+    expect(fake.signals).toHaveLength(1);
   });
 
   it("does not confirm a connection when the remote farewell starts during its opening cue", async () => {
