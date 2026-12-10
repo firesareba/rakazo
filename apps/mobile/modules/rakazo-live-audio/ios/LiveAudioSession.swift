@@ -12,11 +12,14 @@ import Foundation
 /// Why a call's audio could not start, as the caller is told it. */
 enum LiveAudioError: Error {
   case microphoneUnavailable
+  case cancelled
 
   var message: String {
     switch self {
     case .microphoneUnavailable:
       return "The microphone is not available on this device."
+    case .cancelled:
+      return "The live voice session was cancelled."
     }
   }
 }
@@ -35,7 +38,7 @@ final class LiveAudioSession: NSObject {
 
   var onFrame: ((Frame) -> Void)?
 
-  private let url: URL
+  let url: URL
   private let headers: [String: String]
   private let ownsAudioSession: Bool
   /// The bots on this call, in call order; each gets its own player node.
@@ -55,14 +58,11 @@ final class LiveAudioSession: NSObject {
   private var upCarry = Data()
   private var nextSampleTimes: [String: Int64] = [:]
   private var playing = false
-  private var stopped = false
+  private(set) var stopped = false
   private var loggedConversionFailure = false
   private var loggedFirstBuffer = false
   private var loggedAudibleBuffer = false
   private var loggedFirstSend = false
-  private var capturePeak = 0.0
-  private var convertedPeak = 0.0
-  private var buffersSinceLevelLog = 0
 
   private static let upSampleRate = 16_000.0
   private static let downSampleRate = 24_000.0
@@ -80,6 +80,7 @@ final class LiveAudioSession: NSObject {
   // MARK: Lifecycle
 
   func start() throws {
+    try requireRunning()
     if ownsAudioSession {
       // The chat mode is what turns on Apple's echo cancellation, gain control and noise
       // suppression; without it a call on speaker hears itself.
@@ -103,6 +104,7 @@ final class LiveAudioSession: NSObject {
     let graph = try buildGraph(downFormat: downFormat)
     engine = graph.engine
     players = graph.players
+    try requireRunning()
     // No voice-processing unit on the input node: enabling it asserts inside the audio
     // graph when the route is mid-transition (at 0 Hz, and once observed even at a
     // reported 48 kHz), taking the whole process down with no catchable error. The
@@ -118,6 +120,7 @@ final class LiveAudioSession: NSObject {
     // is: asking for any other is refused outright.
     NSLog("[LiveAudio] reading capture format")
     var capturedFormat = waitForInputFormat(engine)
+    try requireRunning()
     // A machine with no usable input hands back an empty format. Building a buffer or a
     // converter from it aborts the process, so the call fails here instead, where it can
     // be reported.
@@ -132,6 +135,7 @@ final class LiveAudioSession: NSObject {
       upConverter == nil ? 0 : 1
     )
 
+    try requireRunning()
     let configuration = URLSessionConfiguration.default
     configuration.httpAdditionalHeaders = headers
     configuration.timeoutIntervalForRequest = 30
@@ -149,6 +153,11 @@ final class LiveAudioSession: NSObject {
     // and tries again, a few times, before the call is given up as unstartable.
     var startError: Error?
     for attempt in 0..<4 {
+      try requireRunning()
+      guard isValidFormat(capturedFormat) else {
+        startError = LiveAudioError.microphoneUnavailable
+        break
+      }
       configureCapture(inputFormat: capturedFormat)
       engine.prepare()
       do {
@@ -165,13 +174,18 @@ final class LiveAudioSession: NSObject {
         startError = error
         engine.stop()
         if attempt == 3 { break }
+        try requireRunning()
         Thread.sleep(forTimeInterval: 0.5)
         do {
           let rebuilt = try buildGraph(downFormat: downFormat)
           engine = rebuilt.engine
           players = rebuilt.players
           capturedFormat = waitForInputFormat(engine)
-          guard isValidFormat(capturedFormat) else { continue }
+          try requireRunning()
+          guard isValidFormat(capturedFormat) else {
+            startError = LiveAudioError.microphoneUnavailable
+            break
+          }
           inputFormat = capturedFormat
           upConverter = AVAudioConverter(from: capturedFormat, to: upFormat)
         } catch {
@@ -180,7 +194,12 @@ final class LiveAudioSession: NSObject {
         }
       }
     }
+    try requireRunning()
     if let startError { throw startError }
+  }
+
+  private func requireRunning() throws {
+    if stopped { throw LiveAudioError.cancelled }
   }
 
   /**
@@ -195,7 +214,7 @@ final class LiveAudioSession: NSObject {
   private func waitForInputFormat(_ candidate: AVAudioEngine, polls: Int = 150) -> AVAudioFormat {
     var format = candidate.inputNode.outputFormat(forBus: 0)
     for _ in 0..<polls {
-      if isValidFormat(format) {
+      if stopped || isValidFormat(format) {
         return format
       }
       Thread.sleep(forTimeInterval: 0.02)
@@ -219,6 +238,7 @@ final class LiveAudioSession: NSObject {
   ) {
     let session = AVAudioSession.sharedInstance()
     for attempt in 0..<20 {
+      try requireRunning()
       let candidate = AVAudioEngine()
       var candidatePlayers: [String: AVAudioPlayerNode] = [:]
       for botId in (botIds.isEmpty ? [""] : botIds) {
@@ -227,6 +247,9 @@ final class LiveAudioSession: NSObject {
         candidate.connect(player, to: candidate.mainMixerNode, format: downFormat)
         candidatePlayers[botId] = player
       }
+      // Keep the candidate reachable from stop() while it is being negotiated.
+      engine = candidate
+      players = candidatePlayers
       let inputs = session.currentRoute.inputs.map { $0.portName }.joined(separator: ",")
       var format = candidate.inputNode.outputFormat(forBus: 0)
       do {
@@ -234,6 +257,7 @@ final class LiveAudioSession: NSObject {
         try candidate.start()
         let polled = waitForInputFormat(candidate, polls: 15)
         candidate.stop()
+        try requireRunning()
         if isValidFormat(polled) {
           format = polled
         } else {
@@ -250,12 +274,14 @@ final class LiveAudioSession: NSObject {
           return (candidate, candidatePlayers, format)
         }
       } catch {
+        candidate.stop()
         NSLog(
           "[LiveAudio] input negotiation attempt %d failed: %@",
           attempt,
           String(describing: error)
         )
       }
+      try requireRunning()
       Thread.sleep(forTimeInterval: 0.3)
     }
     throw LiveAudioError.microphoneUnavailable
@@ -267,12 +293,17 @@ final class LiveAudioSession: NSObject {
     playing = false
     socket?.cancel(with: .normalClosure, reason: nil)
     socket = nil
+    session?.invalidateAndCancel()
+    session = nil
     for player in players.values { player.stop() }
     engine.stop()
     engine.inputNode.removeTap(onBus: 0)
     for player in players.values { engine.detach(player) }
     players.removeAll()
     nextSampleTimes.removeAll()
+    upCarry.removeAll()
+    upConverter = nil
+    inputFormat = nil
     if ownsAudioSession {
       try? AVAudioSession.sharedInstance().setActive(false)
     }
@@ -290,7 +321,7 @@ final class LiveAudioSession: NSObject {
   private func configureCapture(inputFormat: AVAudioFormat) {
     engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) {
       [weak self] buffer, _ in
-      guard let self, self.playing else { return }
+      guard let self, self.playing, !self.stopped else { return }
       let channels = self.channelData(of: buffer)
       // The engine reuses this buffer as soon as the tap returns, so its length is read
       // now and carried with the copy; reading it on the capture queue would size the
@@ -355,7 +386,7 @@ final class LiveAudioSession: NSObject {
   }
 
   private func sendUp(_ channels: [Data], frameLength: AVAudioFrameCount) {
-    guard playing, let converter = upConverter, let inputFormat else { return }
+    guard playing, !stopped, let converter = upConverter, let inputFormat else { return }
     let source = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frameLength)
     let scaled = frameLength * AVAudioFrameCount(converter.outputFormat.sampleRate / inputFormat.sampleRate)
     guard
@@ -398,35 +429,23 @@ final class LiveAudioSession: NSObject {
       }
       return
     }
-    let converted = pcm16Bytes(of: destination)
-    capturePeak = max(capturePeak, peakLevel(of: channels, format: inputFormat))
-    convertedPeak = max(convertedPeak, peakLevel(of: [converted], format: destination.format))
-    buffersSinceLevelLog += 1
-    if !loggedFirstBuffer {
-      loggedFirstBuffer = true
-      NSLog(
-        "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
-        capturePeak,
-        frameLength,
-        destination.frameLength
-      )
+    if !loggedFirstBuffer || !loggedAudibleBuffer {
+      let peak = peakLevel(of: channels, format: inputFormat)
+      if !loggedFirstBuffer {
+        loggedFirstBuffer = true
+        NSLog(
+          "[LiveAudio] capture flowing: peak %.4f, source frames %u, converted frames %u",
+          peak,
+          frameLength,
+          destination.frameLength
+        )
+      }
+      if !loggedAudibleBuffer, peak > 0.01 {
+        loggedAudibleBuffer = true
+        NSLog("[LiveAudio] capture audible: peak %.4f", peak)
+      }
     }
-    if !loggedAudibleBuffer, capturePeak > 0.01 {
-      loggedAudibleBuffer = true
-      NSLog("[LiveAudio] capture audible: peak %.4f", capturePeak)
-    }
-    if buffersSinceLevelLog >= 100 {
-      NSLog(
-        "[LiveAudio] capture level: source %.4f, converted %.4f over %d buffers",
-        capturePeak,
-        convertedPeak,
-        buffersSinceLevelLog
-      )
-      capturePeak = 0
-      convertedPeak = 0
-      buffersSinceLevelLog = 0
-    }
-    upCarry.append(converted)
+    upCarry.append(pcm16Bytes(of: destination))
     while upCarry.count >= Self.upChunkFrames * 2 {
       let chunk = upCarry.prefix(Self.upChunkFrames * 2)
       upCarry.removeFirst(Self.upChunkFrames * 2)
@@ -548,16 +567,21 @@ final class LiveAudioSession: NSObject {
       guard let self else { return }
       switch message {
       case .failure(let error):
-        NSLog("[LiveAudio] socket failed: %@", String(describing: error))
-        self.onFrame?(.error("The voice connection failed."))
+        if !self.stopped {
+          NSLog("[LiveAudio] socket failed: %@", String(describing: error))
+          self.onFrame?(.error("The voice connection failed."))
+        }
         self.stop()
       case .success(.data(let data)):
+        guard !self.stopped else { return }
         self.onAudioChunk(data)
         self.readLoop()
       case .success(.string(let text)):
+        guard !self.stopped else { return }
         self.handle(text)
         self.readLoop()
       @unknown default:
+        guard !self.stopped else { return }
         self.readLoop()
       }
     }

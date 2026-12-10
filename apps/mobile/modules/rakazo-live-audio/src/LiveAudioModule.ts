@@ -76,6 +76,10 @@ export async function startLiveAudio(
     onFrame({ kind: "error", message: "The live voice session could not start." });
     return undefined;
   }
+  if (result === "cancelled") {
+    remove();
+    return undefined;
+  }
   if (result !== "ok" && result !== "already-starting") {
     remove();
     onFrame({ kind: "error", message: "The live voice session could not start." });
@@ -84,8 +88,8 @@ export async function startLiveAudio(
   return { remove };
 }
 
-export function stopLiveAudio(): void {
-  liveAudioNative()?.stop();
+export function stopLiveAudio(url?: string): void {
+  liveAudioNative()?.stop(url);
 }
 
 interface RakazoLiveAudioNative {
@@ -95,6 +99,6 @@ interface RakazoLiveAudioNative {
     ownsAudioSession: boolean,
     botIds: string[],
   ): Promise<string | null>;
-  stop(): void;
+  stop(url?: string): void;
   addListener(name: string, listener: (event: never) => void): { remove(): void };
 }

@@ -14,7 +14,8 @@ import { hapticImpact, hapticSuccess } from "../native/haptics";
 
 vi.mock("../native/haptics", () => ({ hapticImpact: vi.fn(), hapticSuccess: vi.fn() }));
 
-import { startLiveAudio } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
+import type { LiveAudioFrame } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
+import { startLiveAudio, stopLiveAudio } from "../../modules/rakazo-live-audio/src/LiveAudioModule";
 import { rpc } from "../api/api";
 import { subscribeThread } from "../api/api-live";
 import type { MobileMessage, MobileSnapshot } from "../api/mobile-types";
@@ -325,6 +326,71 @@ describe("mobile call session", () => {
     await flush();
     // The error cleared the way: the turn loop's dictation opens instead.
     expect(fake.signals).toHaveLength(1);
+  });
+
+  it("stops a live pipe that finishes starting after the call was hung up", async () => {
+    const starting = deferred<{ remove(): void } | undefined>();
+    vi.mocked(startLiveAudio).mockImplementationOnce(() => starting.promise);
+    const fake = fakes({ onDevice: true });
+    const id = startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    await flush();
+    endCall();
+    vi.mocked(stopLiveAudio).mockClear();
+    const remove = vi.fn();
+    starting.resolve({ remove });
+    await flush();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(stopLiveAudio).toHaveBeenCalledWith(
+      `wss://api.test/api/voice/live?callId=${encodeURIComponent(id ?? "")}`,
+    );
+    expect(fake.signals).toHaveLength(0);
+  });
+
+  it("ignores live pipe events from an earlier call", async () => {
+    const firstStart = deferred<{ remove(): void } | undefined>();
+    const secondStart = deferred<{ remove(): void } | undefined>();
+    let firstFrame: ((frame: LiveAudioFrame) => void) | undefined;
+    let firstClosed: ((reason: string) => void) | undefined;
+    vi.mocked(startLiveAudio)
+      .mockImplementationOnce((_start, onFrame, onClosed) => {
+        firstFrame = onFrame;
+        firstClosed = onClosed;
+        return firstStart.promise;
+      })
+      .mockImplementationOnce(() => secondStart.promise);
+    const fake = fakes({ onDevice: true });
+    startCall(
+      {
+        botId: "bot-1",
+        botName: "Ada",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    await flush();
+    startCall(
+      {
+        botId: "bot-2",
+        botName: "Max",
+        requestContext: { apiBase: "https://api.test", headers: {} },
+      },
+      fake.deps,
+    );
+    await flush();
+    firstFrame?.({ kind: "inputTranscript", text: "stale words" });
+    firstClosed?.("");
+    expect(getSnapshot()?.botName).toBe("Max");
+    expect(getSnapshot()?.heard).toBe("");
+    expect(fake.signals).toHaveLength(0);
+    firstStart.resolve(undefined);
+    secondStart.resolve(undefined);
   });
 
   it("does not confirm a connection when the remote farewell starts during its opening cue", async () => {

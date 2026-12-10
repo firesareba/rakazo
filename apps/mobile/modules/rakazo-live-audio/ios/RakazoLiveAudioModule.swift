@@ -18,15 +18,14 @@ public class RakazoLiveAudioModule: Module {
     /// CoreAudio calls that can block, and a synchronous bridge call that blocks takes the
     /// process down with the audio server rather than throwing.
     AsyncFunction("start") { (url: String, headers: [String: String], ownsAudioSession: Bool, botIds: [String], promise: Promise) in
-      guard self.session == nil else {
-        promise.resolve("already-starting")
-        return
-      }
       guard let parsed = URL(string: url) else {
         self.emit(event: "onFrame", payload: ["kind": "error", "message": "The live voice address is invalid."])
         promise.resolve("invalid")
         return
       }
+      // A new call supersedes the previous one, including while its startup is still negotiating.
+      self.session?.stop()
+      self.session = nil
       let session = LiveAudioSession(
         url: parsed, headers: headers, ownsAudioSession: ownsAudioSession, botIds: botIds
       )
@@ -46,12 +45,24 @@ public class RakazoLiveAudioModule: Module {
         case .error(let message): self?.emit(event: "onFrame", payload: ["kind": "error", "message": message])
         }
       }
+      // Publish before starting so stop() also works during negotiation.
+      self.session = session
       do {
         try session.start()
-        self.session = session
+        if session.stopped {
+          if self.session === session { self.session = nil }
+          promise.resolve("cancelled")
+          return
+        }
         promise.resolve("ok")
       } catch {
+        session.stop()
         session.onFrame = nil
+        if self.session === session { self.session = nil }
+        if case LiveAudioError.cancelled = error {
+          promise.resolve("cancelled")
+          return
+        }
         // What went wrong is the one thing the caller can act on: a call with no microphone
         // says so, rather than the same refusal for every failure.
         let message =
@@ -62,9 +73,11 @@ public class RakazoLiveAudioModule: Module {
       }
     }
 
-    Function("stop") {
-      self.session?.stop()
+    Function("stop") { (url: String?) in
+      if let url, self.session?.url.absoluteString != url { return }
+      let session = self.session
       self.session = nil
+      session?.stop()
     }
   }
 }

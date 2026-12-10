@@ -32,13 +32,7 @@ import { MAX_TURN_FAILURES, productionDeps } from "./call-deps";
 import { autoLanguageNeedsTranscription } from "./call-language-preference";
 import { ownsCallAudioSession } from "./call-mode";
 
-import type {
-  CallDeps,
-  CallEnded,
-  CallState,
-  CallSwitch,
-  DictationHandlers,
-} from "./call-session-types";
+import type { CallDeps, CallEnded, CallState, CallSwitch } from "./call-session-types";
 
 export type {
   CallDeps,
@@ -249,18 +243,21 @@ export function hangUp(): void {
 }
 
 /** Loads the native pipe on demand and stops it; the module is absent in tests. */
-async function stopLiveAudioPipe(): Promise<void> {
+async function stopLiveAudioPipe(url?: string): Promise<void> {
   const { stopLiveAudio } = await import("../../modules/rakazo-live-audio/src/LiveAudioModule");
-  await stopLiveAudio();
+  await stopLiveAudio(url);
 }
 
 export function endCall(): void {
   livePipe?.remove();
   livePipe = undefined;
   livePipeStarting = false;
+  const pipeUrl = liveApi
+    ? `${liveApi.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`
+    : undefined;
   // Deferred so tests and unsupported platforms never load the native module; the pipe
-  // dies with the call even if this ever failed to load.
-  void bestEffort("stop the live audio pipe", stopLiveAudioPipe());
+  // dies with the call even if this ever failed to load. A late stop cannot kill a newer call.
+  void bestEffort("stop the live audio pipe", stopLiveAudioPipe(pipeUrl));
   // The bot's own end_call already closed the call server-side; only a caller hang-up
   // has to say so. Fire and forget: the card is going away either way.
   if (state && !botEndedCall) {
@@ -402,6 +399,7 @@ function startLivePipe(): void {
   if (!state) return;
   const api = liveApi;
   const pipeCallId = callId;
+  const isCurrentCall = () => callId === pipeCallId && state !== null;
   const botIds = state.participants?.map((participant) => participant.botId) ?? [state.botId];
   const url = `${api.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`;
   // From here until the pipe answers, the fallback microphone stays shut: the native
@@ -414,6 +412,7 @@ function startLivePipe(): void {
     // Without the native module the call keeps its turn loop: a platform that cannot run
     // the pipe is not an error worth reporting.
     .catch(() => {
+      if (!isCurrentCall()) return undefined;
       livePipeStarting = false;
       void listen();
       return undefined;
@@ -429,6 +428,7 @@ function startLivePipe(): void {
             botIds,
           },
           (frame: LiveAudioFrame) => {
+            if (!isCurrentCall()) return;
             if (frame.kind === "ready") set({ phase: "listening", caption: "" });
             if (frame.kind === "inputTranscript") set({ heard: frame.text });
             if (frame.kind === "error") {
@@ -442,26 +442,33 @@ function startLivePipe(): void {
             }
           },
           () => {
+            if (!isCurrentCall()) return;
             livePipeStarting = false;
+            livePipe?.remove();
             livePipe = undefined;
             void listen();
           },
         )
         .then((pipe) => {
+          if (!isCurrentCall()) {
+            pipe?.remove();
+            if (pipe) void bestEffort("stop a superseded live audio pipe", stopLiveAudioPipe(url));
+            return;
+          }
           livePipeStarting = false;
-          if (pipe && callId === pipeCallId && state) {
+          if (pipe) {
             livePipe = pipe;
-          } else if (pipe) {
-            pipe.remove();
-          } else if (callId === pipeCallId) {
+          } else {
             void listen();
           }
         })
         .catch((error: unknown) => {
+          if (!isCurrentCall()) return;
           // A native start failure is a real fault: without it the call would run silent with
           // nothing said about why, so it is reported and the call falls back to its turn loop.
           livePipeStarting = false;
           reportMobileError(error, "voice.live_pipe", { source: "call-live-pipe" });
+          void bestEffort("stop the failed live audio pipe", stopLiveAudioPipe(url));
           void listen();
         });
     });
