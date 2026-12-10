@@ -52,7 +52,6 @@ export function liveTranscriptSink(
   let turn = 0;
   const write = async (role: "user" | "model", text: string) => {
     turn += 1;
-    const side = role === "user" ? "user" : "model";
     // The caller's words are one message however many sessions heard them; each bot's own
     // words are its own, so a group call never loses the second bot's first reply here.
     const clientNonce =
@@ -97,7 +96,8 @@ export type LivePipeFrame =
   | { kind: "outputTranscript"; text: string }
   | { kind: "turnComplete" }
   | { kind: "interrupted" }
-  | { kind: "closing" };
+  | { kind: "closing" }
+  | { kind: "closed"; reason?: string };
 
 interface LiveCallSession {
   callId: string;
@@ -118,6 +118,10 @@ interface LiveCallSession {
   threadId: string;
   /** The tools this call's session was declared, when the deployment can run them. */
   tools?: LiveCallTools;
+  /** Opens an equivalent provider session after the current one reaches its session cap. */
+  reopen: () => Promise<LiveVoiceSession>;
+  reopening?: Promise<void>;
+  pump?: Promise<void>;
 }
 
 /** The tool scope a live session dispatches into, opened on its first tool call. */
@@ -230,17 +234,20 @@ async function openLiveSession(
     );
   }
   const controller = new AbortController();
-  const session = await openLive(
-    {
-      apiKey: target.apiKey,
-      voiceId: target.voiceId,
-      model: target.cred.speechModel || undefined,
-      systemInstruction: await liveSystemInstruction(deps, actor, input),
-      tools: tools?.declarations,
-      signal: controller.signal,
-    },
-    voiceContext(actor, controller.signal),
-  );
+  const systemInstruction = await liveSystemInstruction(deps, actor, input);
+  const openProviderSession = () =>
+    openLive(
+      {
+        apiKey: target.apiKey,
+        voiceId: target.voiceId,
+        model: target.cred.speechModel || undefined,
+        systemInstruction,
+        tools: tools?.declarations,
+        signal: controller.signal,
+      },
+      voiceContext(actor, controller.signal),
+    );
+  const session = await openProviderSession();
   const entry: LiveCallSession = {
     callId: input.callId,
     session,
@@ -257,9 +264,10 @@ async function openLiveSession(
     callRole: input.meeting?.self.callRole,
     threadId: input.threadId ?? "",
     tools,
+    reopen: openProviderSession,
   };
   sessions.set(sessionKey(input.callId, entry.botId), entry);
-  void pump(entry);
+  entry.pump = pump(entry);
   return { ok: true, provider: entry.provider, voiceId: entry.voiceId };
 }
 
@@ -349,10 +357,11 @@ export function closeLiveForCall(callId: string): void {
   }
 }
 
-function closeLiveSession(entry: LiveCallSession): void {
+function closeLiveSession(entry: LiveCallSession, reason?: string): void {
   if (entry.closed) return;
   entry.closed = true;
   sessions.delete(sessionKey(entry.callId, entry.botId));
+  for (const pipe of [...entry.pipes]) pipe({ kind: "closed", reason });
   entry.controller.abort();
   // The call's tools end with it: whatever ran is already recorded, and the scope holds
   // nothing open a later call would inherit. The queued work runs first, because it is
@@ -551,8 +560,10 @@ function tellOtherSessions(entry: LiveCallSession, line: string): void {
 }
 
 async function pump(entry: LiveCallSession): Promise<void> {
+  const providerSession = entry.session;
   try {
-    for await (const event of entry.session.events()) {
+    for await (const event of providerSession.events()) {
+      if (entry.session !== providerSession) return;
       switch (event.kind) {
         case "audio":
           for (const pipe of [...entry.pipes]) pipe({ kind: "audio", pcm: event.pcm });
@@ -581,6 +592,7 @@ async function pump(entry: LiveCallSession): Promise<void> {
         }
         case "closing":
           for (const pipe of [...entry.pipes]) pipe({ kind: "closing" });
+          void reopenLiveSession(entry);
           break;
         case "turnComplete":
           for (const pipe of [...entry.pipes]) pipe({ kind: "turnComplete" });
@@ -592,17 +604,52 @@ async function pump(entry: LiveCallSession): Promise<void> {
           dispatchLiveToolCall(entry, event.call);
           break;
         case "closed":
-          // One participant's session ending leaves the rest of the call speaking.
-          closeLiveSession(entry);
+          if (!entry.reopening) closeLiveSession(entry, event.reason);
           break;
         default:
           break;
       }
     }
   } catch (error) {
-    getLogger().warn("the live voice session ended", { error, callId: entry.callId });
-    closeLiveSession(entry);
+    if (!entry.reopening && entry.session === providerSession && !entry.closed) {
+      getLogger().warn("the live voice session ended", { error, callId: entry.callId });
+      closeLiveSession(entry);
+    }
   }
+}
+
+/** Replaces a provider session without replacing the call's pipes, tools, or transcript state. */
+function reopenLiveSession(entry: LiveCallSession): Promise<void> {
+  entry.reopening ??= (async () => {
+    const previous = entry.session;
+    const previousPump = entry.pump;
+    try {
+      const replacement = await entry.reopen();
+      if (entry.closed) {
+        replacement.close();
+        return;
+      }
+      entry.session = replacement;
+      previous.close();
+      await previousPump;
+      if (entry.closed) {
+        replacement.close();
+        return;
+      }
+      entry.reopening = undefined;
+      entry.pump = pump(entry);
+    } catch (error) {
+      entry.reopening = undefined;
+      if (!entry.closed) {
+        getLogger().warn("the live voice session could not reopen", {
+          error,
+          callId: entry.callId,
+        });
+        closeLiveSession(entry);
+      }
+    }
+  })();
+  return entry.reopening;
 }
 
 /**

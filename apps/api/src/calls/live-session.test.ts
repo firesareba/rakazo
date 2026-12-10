@@ -256,6 +256,58 @@ describe("attachLivePipe", () => {
     void first;
   });
 
+  it("reopens after provider closing without replacing the call's pipes or transcript state", async () => {
+    const first = scriptedSession();
+    const second = scriptedSession();
+    const openLive = vi
+      .fn()
+      .mockResolvedValueOnce(first.session)
+      .mockResolvedValueOnce(second.session);
+    liveProvider(openLive);
+    const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-reopen",
+      sink,
+    });
+    const frames: Array<{ kind: string }> = [];
+    attachLivePipe("call-reopen", "bot-a", (frame) => frames.push(frame));
+
+    first.emit({ kind: "outputTranscript", text: "before the cap" });
+    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("before the cap"));
+    first.emit({ kind: "closing" });
+    first.emit({ kind: "closed", reason: "session cap" });
+    await vi.waitFor(() => expect(openLive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(liveSessionFor("call-reopen")).toBe(second.session));
+
+    second.emit({ kind: "outputTranscript", text: "after the cap" });
+    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("after the cap"));
+    expect(frames.map((frame) => frame.kind)).not.toContain("closed");
+    expect(frames.map((frame) => frame.kind)).toContain("closing");
+    closeLiveForCall("call-reopen");
+    await vi.waitFor(() => expect(second.session.close).toHaveBeenCalledTimes(1));
+  });
+
+  it("closes the pipe when the provider session cannot reopen", async () => {
+    const first = scriptedSession();
+    const openLive = vi
+      .fn()
+      .mockResolvedValueOnce(first.session)
+      .mockRejectedValueOnce(new Error("provider cap"));
+    liveProvider(openLive);
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-reopen-failure",
+    });
+    const frames: Array<{ kind: string }> = [];
+    attachLivePipe("call-reopen-failure", "bot-a", (frame) => frames.push(frame));
+
+    first.emit({ kind: "closing" });
+    await vi.waitFor(() => expect(openLive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(frames.map((frame) => frame.kind)).toContain("closed"));
+    expect(liveSessionFor("call-reopen-failure")).toBeUndefined();
+  });
+
   it("tells the other participants what was said, once", async () => {
     const forge = scriptedSession();
     const sage = scriptedSession();
