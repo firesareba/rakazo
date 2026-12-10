@@ -41,21 +41,49 @@ export function liveCallWithAudio(
   if (input.botId) params.set("botId", input.botId);
   if (input.voiceId) params.set("voiceId", input.voiceId);
   const url = `${protocol}//${location.host}/api/voice/live?${params}`;
-  const socket = new WebSocket(url);
-  socket.binaryType = "arraybuffer";
 
-  socket.onmessage = (event: MessageEvent) => {
-    if (typeof event.data === "string") {
-      try {
-        handleFrame(JSON.parse(event.data) as Record<string, unknown>, handlers, player);
-      } catch {
-        handlers.onError?.("The voice connection sent an invalid frame.");
+  /** A dropped socket is retried a bounded number of times before the call is declared lost. */
+  const MAX_SOCKET_RETRIES = 3;
+  const SOCKET_RETRY_MS = 500;
+  let socket: WebSocket;
+  let retries = 0;
+  /** The caller hung up or the server ended the session: no further reconnecting. */
+  let terminal = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const connect = () => {
+    socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => {
+      retries = 0;
+    };
+    socket.onmessage = (event: MessageEvent) => {
+      if (typeof event.data === "string") {
+        try {
+          const frame = JSON.parse(event.data) as Record<string, unknown>;
+          if (frame.type === "closed") terminal = true;
+          handleFrame(frame, handlers, player);
+        } catch {
+          handlers.onError?.("The voice connection sent an invalid frame.");
+        }
+        return;
       }
-      return;
-    }
-    player.push(new Uint8Array(event.data as ArrayBuffer));
+      player.push(new Uint8Array(event.data as ArrayBuffer));
+    };
+    // The error event always precedes close, and close decides between reconnecting and
+    // reporting the loss, so nothing is reported here.
+    socket.onclose = () => {
+      if (terminal) return;
+      if (retries >= MAX_SOCKET_RETRIES) {
+        terminal = true;
+        handlers.onClosed?.("The voice connection was lost.");
+        return;
+      }
+      retries += 1;
+      retryTimer = setTimeout(connect, SOCKET_RETRY_MS);
+    };
   };
-  socket.onerror = () => handlers.onError?.("The voice connection failed.");
+  connect();
 
   return {
     sendAudio(pcm) {
@@ -73,6 +101,8 @@ export function liveCallWithAudio(
       player.flush();
     },
     close() {
+      terminal = true;
+      clearTimeout(retryTimer);
       player.close();
       socket.close(1000);
     },

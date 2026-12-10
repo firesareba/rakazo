@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
+
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { LiveAudioPlayer } from "./live-audio";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LiveAudioPlayer, liveCallWithAudio } from "./live-audio";
 
 class FakeAudioContext {
   static current: FakeAudioContext | undefined;
@@ -96,5 +98,152 @@ describe("LiveAudioPlayer", () => {
     expect(context.sources).toHaveLength(2);
     expect(context.sources[0]?.start).toHaveBeenCalledWith(10);
     expect(context.sources[1]?.start).toHaveBeenCalledWith(10.1);
+  });
+});
+
+class FakeWebSocket {
+  static OPEN = 1;
+  static instances: FakeWebSocket[] = [];
+  readyState = FakeWebSocket.OPEN;
+  binaryType = "";
+  onopen: (() => void) | undefined;
+  onmessage: ((event: { data: unknown }) => void) | undefined;
+  onclose: (() => void) | undefined;
+  sent: unknown[] = [];
+  closed = false;
+
+  constructor() {
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: unknown): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  open(): void {
+    this.onopen?.();
+  }
+
+  receive(frame: unknown): void {
+    this.onmessage?.({ data: frame });
+  }
+
+  drop(): void {
+    this.onclose?.();
+  }
+}
+
+describe("liveCallWithAudio", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+  });
+
+  it("reconnects a dropped socket and keeps the call alive", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const onReady = vi.fn();
+      const onClosed = vi.fn();
+      const call = liveCallWithAudio(
+        { callId: "call-1" },
+        { onReady, onClosed },
+        new LiveAudioPlayer(),
+      );
+      FakeWebSocket.instances[0]!.open();
+      FakeWebSocket.instances[0]!.drop();
+
+      // The retry lands on a fresh socket after a short wait, not on the drop itself.
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(500);
+      const second = FakeWebSocket.instances[1]!;
+      expect(onClosed).not.toHaveBeenCalled();
+
+      second.receive(JSON.stringify({ type: "ready", provider: "test", voiceId: "v" }));
+      expect(onReady).toHaveBeenCalledOnce();
+      call.sendAudio(new Uint8Array([1]));
+      expect(second.sent).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a lost connection after the bounded retries", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const onClosed = vi.fn();
+      liveCallWithAudio({ callId: "call-1" }, { onClosed }, new LiveAudioPlayer());
+
+      // The initial socket and three retries; the fourth drop ends the call.
+      for (let attempt = 0; attempt <= 3; attempt += 1) {
+        FakeWebSocket.instances[attempt]!.drop();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(FakeWebSocket.instances).toHaveLength(4);
+      expect(onClosed).toHaveBeenCalledOnce();
+      expect(onClosed).toHaveBeenCalledWith("The voice connection was lost.");
+
+      // Nothing reconnects or reports again after the loss is declared.
+      FakeWebSocket.instances[3]!.drop();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(FakeWebSocket.instances).toHaveLength(4);
+      expect(onClosed).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reconnect after the server closes the session", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const onClosed = vi.fn();
+      liveCallWithAudio({ callId: "call-1" }, { onClosed }, new LiveAudioPlayer());
+      const first = FakeWebSocket.instances[0]!;
+      first.receive(JSON.stringify({ type: "closed", reason: "The caller hung up." }));
+      expect(onClosed).toHaveBeenCalledWith("The caller hung up.");
+
+      first.drop();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reconnect after the caller hangs up", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const call = liveCallWithAudio({ callId: "call-1" }, {}, new LiveAudioPlayer());
+      const first = FakeWebSocket.instances[0]!;
+      call.close();
+      expect(first.closed).toBe(true);
+
+      first.drop();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reconnect on a pending retry once the caller hangs up", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeWebSocket);
+      const call = liveCallWithAudio({ callId: "call-1" }, {}, new LiveAudioPlayer());
+      FakeWebSocket.instances[0]!.drop();
+      call.close();
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
