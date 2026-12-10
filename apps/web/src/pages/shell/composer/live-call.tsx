@@ -27,6 +27,11 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
     const player = new LiveAudioPlayer();
     playerRef.current = player;
     let disposed = false;
+    const shutdown = () => {
+      micRef.current?.close();
+      callRef.current?.close();
+      player.close();
+    };
     const call = liveCallWithAudio(
       { callId },
       {
@@ -34,10 +39,12 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
         onTranscript: (entry) => setTranscript((entries) => [...entries, entry].slice(-200)),
         onInterrupted: () => player.flush(),
         onClosed: (reason) => {
+          shutdown();
           setStatus("ended");
           setDetail(reason ?? "");
         },
         onError: (message) => {
+          shutdown();
           setStatus("ended");
           setDetail(message);
         },
@@ -54,14 +61,13 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
         setStatus("live");
       })
       .catch(() => {
+        shutdown();
         setStatus("ended");
         setDetail(t`Microphone permission is needed for a live call.`);
       });
     return () => {
       disposed = true;
-      micRef.current?.close();
-      call.close();
-      player.close();
+      shutdown();
     };
   }, []);
 

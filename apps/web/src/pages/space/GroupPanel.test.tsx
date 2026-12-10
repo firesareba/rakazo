@@ -206,7 +206,10 @@ describe("GroupSettings", () => {
     const refreshed = {
       ...group,
       name: "Renamed elsewhere",
-      members: [...group.members, { botId: "bot-3", name: "Runner", color: "blue" }],
+      members: [
+        ...group.members,
+        { botId: "bot-3", name: "Runner", color: "blue", callRank: 3, callRole: "" },
+      ],
     };
     await render({ onSave, group: refreshed });
     expect(container.querySelector<HTMLInputElement>("input")!.value).toBe("My edit");

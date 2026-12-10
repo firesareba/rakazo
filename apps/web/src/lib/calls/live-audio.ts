@@ -1,3 +1,5 @@
+import { bestEffort } from "@rakazo/logging/best-effort";
+
 /**
  * One live voice call in the browser: microphone audio up at the provider's live rate,
  * spoken audio back, with barge-in. The provider key stays on the server: the socket is
@@ -44,7 +46,11 @@ export function liveCallWithAudio(
 
   socket.onmessage = (event: MessageEvent) => {
     if (typeof event.data === "string") {
-      handleFrame(JSON.parse(event.data) as Record<string, unknown>, handlers, player);
+      try {
+        handleFrame(JSON.parse(event.data) as Record<string, unknown>, handlers, player);
+      } catch {
+        handlers.onError?.("The voice connection sent an invalid frame.");
+      }
       return;
     }
     player.push(new Uint8Array(event.data as ArrayBuffer));
@@ -117,6 +123,9 @@ export class LiveAudioPlayer {
   private context?: AudioContext;
   /** One playback timeline per bot, so participants can overlap without queuing behind each other. */
   private nextStarts = new Map<string, number>();
+  private pending = new Map<string, Promise<void>>();
+  private sources = new Map<string, Set<AudioBufferSourceNode>>();
+  private generations = new Map<string, number>();
   private closed = false;
 
   private audioContext(): AudioContext {
@@ -126,25 +135,55 @@ export class LiveAudioPlayer {
 
   push(pcm: Uint8Array, botId = ""): void {
     if (this.closed) return;
-    void this.play(pcm, botId);
+    const generation = this.generations.get(botId) ?? 0;
+    const previous = this.pending.get(botId) ?? Promise.resolve();
+    const next = bestEffort(
+      "decode live call audio",
+      previous.then(() => this.play(pcm, botId, generation)),
+    );
+    this.pending.set(botId, next);
   }
 
-  private async play(pcm: Uint8Array, botId: string): Promise<void> {
+  private async play(pcm: Uint8Array, botId: string, generation: number): Promise<void> {
     const context = this.audioContext();
     const wav = pcmToWavBytes(pcm);
     const buffer = await context.decodeAudioData(wav.buffer as ArrayBuffer);
+    if (this.closed || (this.generations.get(botId) ?? 0) !== generation) return;
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
     const at = Math.max(context.currentTime, this.nextStarts.get(botId) ?? 0);
+    const sources = this.sources.get(botId) ?? new Set<AudioBufferSourceNode>();
+    sources.add(source);
+    this.sources.set(botId, sources);
+    source.onended = () => {
+      sources.delete(source);
+      if (!sources.size) this.sources.delete(botId);
+    };
     source.start(at);
     this.nextStarts.set(botId, at + buffer.duration);
   }
 
-  /** Stops scheduling anything further; already playing audio ends on its own. */
+  /** Stops current and queued audio; late decodes cannot start again after an interruption. */
   flush(botId?: string): void {
-    if (botId === undefined) this.nextStarts.clear();
-    else this.nextStarts.delete(botId);
+    const stop = (id: string) => {
+      this.nextStarts.delete(id);
+      this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
+      for (const source of this.sources.get(id) ?? []) source.stop();
+      this.sources.delete(id);
+    };
+    if (botId === undefined) {
+      for (const id of new Set([
+        ...this.nextStarts.keys(),
+        ...this.sources.keys(),
+        ...this.pending.keys(),
+      ]))
+        stop(id);
+      this.pending.clear();
+      return;
+    }
+    stop(botId);
+    this.pending.delete(botId);
   }
 
   close(): void {
@@ -222,18 +261,26 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
       { type: "text/javascript" },
     ),
   );
-  await context.audioWorklet.addModule(workletUrl);
-  URL.revokeObjectURL(workletUrl);
-  const node = new AudioWorkletNode(context, "capture-processor");
-  node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onFrame(new Uint8Array(event.data));
-  source.connect(node);
-  source.connect(context.destination);
-  return {
-    close() {
-      node.disconnect();
-      source.disconnect();
-      stream.getTracks().forEach((track) => track.stop());
-      void context.close();
-    },
-  };
+  try {
+    await context.audioWorklet.addModule(workletUrl);
+    const node = new AudioWorkletNode(context, "capture-processor");
+    node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onFrame(new Uint8Array(event.data));
+    source.connect(node);
+    source.connect(context.destination);
+    return {
+      close() {
+        node.disconnect();
+        source.disconnect();
+        for (const track of stream.getTracks()) track.stop();
+        void context.close();
+      },
+    };
+  } catch (error) {
+    source.disconnect();
+    for (const track of stream.getTracks()) track.stop();
+    void context.close();
+    throw error;
+  } finally {
+    URL.revokeObjectURL(workletUrl);
+  }
 }
