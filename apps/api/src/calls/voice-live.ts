@@ -12,6 +12,40 @@ import { attachLivePipe, callerOwnsCall, liveSessionsForCall } from "./live-sess
 import type { VoiceDeps } from "./voice.js";
 
 const LIVE_SAMPLE_RATE = 16000;
+/** One second of 16 kHz mono PCM16; a client normally sends much smaller chunks. */
+const MAX_AUDIO_FRAME_BYTES = 32 * 1024;
+/** Room for a steering frame, but not for an unbounded JSON payload. */
+const MAX_CLIENT_TEXT_CHARS = 8 * 1024;
+/** The browser's 8 ms worklet cadence and the native 64 ms cadence both fit far below this. */
+const MAX_CLIENT_FRAMES_PER_SECOND = 250;
+
+/**
+ * What one client socket may send. `timestamps` is that socket's frame window; the caller owns
+ * one per connection, so a flood from one pipe cannot consume another's budget.
+ */
+export function guardLiveClientFrame(
+  data: unknown,
+  timestamps: number[],
+  now = Date.now(),
+): "ok" | "too-large" | "too-fast" {
+  const audioBytes =
+    data instanceof Uint8Array
+      ? data.byteLength
+      : data instanceof ArrayBuffer
+        ? data.byteLength
+        : undefined;
+  if (audioBytes !== undefined) {
+    if (audioBytes > MAX_AUDIO_FRAME_BYTES) return "too-large";
+  } else if (typeof data === "string" && data.length > MAX_CLIENT_TEXT_CHARS) {
+    return "too-large";
+  } else if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+    return "too-large";
+  }
+  while (timestamps.length && timestamps[0]! <= now - 1000) timestamps.shift();
+  if (timestamps.length >= MAX_CLIENT_FRAMES_PER_SECOND) return "too-fast";
+  timestamps.push(now);
+  return "ok";
+}
 
 /** Client frames, besides binary microphone audio, that steer the session. */
 export type LiveVoiceClientFrame =
@@ -90,6 +124,7 @@ async function liveEvents(
   const live = {
     sessions: [] as LiveVoiceSession[],
     detach: () => {},
+    frameTimes: [] as number[],
   };
   return {
     onOpen(_event, ws) {
@@ -150,6 +185,10 @@ async function liveEvents(
     },
     onMessage(event) {
       const data = event.data as unknown;
+      if (guardLiveClientFrame(data, live.frameTimes) !== "ok") {
+        ws.close(1009, "The live voice frame is too large or too frequent.");
+        return;
+      }
       if (data instanceof Uint8Array) {
         // Everyone on the call hears the caller, so these frames go to every session.
         for (const session of live.sessions) {
