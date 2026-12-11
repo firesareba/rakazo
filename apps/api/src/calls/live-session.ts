@@ -108,6 +108,10 @@ interface LiveCallSession {
   /** Pipes currently attached, in attach order. */
   pipes: Set<(frame: LivePipeFrame) => void>;
   sink?: LiveTranscriptSink;
+  /** Transcript fragments of the turn in progress, held until the turn completes so the
+   * thread gets one message per turn rather than one per fragment. */
+  pendingUserText: string;
+  pendingModelText: string;
   controller: AbortController;
   /** Who answered the call and where: every tool call the session makes runs in this scope. */
   actor: { userId: string; spaceId: string };
@@ -256,6 +260,8 @@ async function openLiveSession(
     closed: false,
     pipes: new Set(),
     sink: input.sink,
+    pendingUserText: "",
+    pendingModelText: "",
     controller,
     actor: { userId: actor.userId, spaceId: actor.spaceId },
     botId: input.botId ?? "",
@@ -360,6 +366,8 @@ export function closeLiveForCall(callId: string): void {
 function closeLiveSession(entry: LiveCallSession, reason?: string): void {
   if (entry.closed) return;
   entry.closed = true;
+  // A hang-up mid-turn still leaves the caller's last words in the thread.
+  void bestEffort("persisting the final live transcript", flushLiveTurnText(entry, "both"));
   sessions.delete(sessionKey(entry.callId, entry.botId));
   for (const pipe of [...entry.pipes]) pipe({ kind: "closed", reason });
   entry.controller.abort();
@@ -549,6 +557,36 @@ function claimCallerTurn(entry: LiveCallSession, text: string): boolean {
   return true;
 }
 
+/**
+ * Persists the fragments buffered for the turn in progress as one message per side, and
+ * tells the other sessions the finished lines. A turn's fragments arrive every few hundred
+ * milliseconds; persisted one by one they bury the thread under partial sentences.
+ */
+async function flushLiveTurnText(
+  entry: LiveCallSession,
+  side: "user" | "model" | "both",
+): Promise<void> {
+  const userText = side !== "model" ? entry.pendingUserText : "";
+  if (side !== "model") entry.pendingUserText = "";
+  const modelText = side !== "user" ? entry.pendingModelText : "";
+  if (side !== "user") entry.pendingModelText = "";
+  if (userText.trim()) {
+    await bestEffort(
+      "persisting the live transcript",
+      entry.sink?.persistUserTurn(userText.trim()),
+    );
+    tellOtherSessions(entry, `[Caller]: ${userText.trim()}`);
+  }
+  if (modelText.trim()) {
+    await bestEffort(
+      "persisting the live transcript",
+      entry.sink?.persistModelTurn(modelText.trim()),
+    );
+    const role = entry.callRole ? `, ${entry.callRole}` : "";
+    tellOtherSessions(entry, `[${entry.botName}${role}]: ${modelText.trim()}`);
+  }
+}
+
 /** Tells the other participants what was just said, in the words they will hear it in. */
 function tellOtherSessions(entry: LiveCallSession, line: string): void {
   for (const other of otherSessions(entry)) {
@@ -571,23 +609,16 @@ async function pump(entry: LiveCallSession): Promise<void> {
         case "inputTranscript": {
           for (const pipe of [...entry.pipes]) pipe({ kind: "inputTranscript", text: event.text });
           // One participant owns the caller's words; the others have only heard the same mic.
+          // Fragments are buffered, not persisted yet: the turn's one message is written
+          // when the turn completes.
           if (claimCallerTurn(entry, event.text)) {
-            await bestEffort(
-              "persisting the live transcript",
-              entry.sink?.persistUserTurn(event.text),
-            );
-            tellOtherSessions(entry, `[Caller]: ${event.text}`);
+            entry.pendingUserText += event.text;
           }
           break;
         }
         case "outputTranscript": {
           for (const pipe of [...entry.pipes]) pipe({ kind: "outputTranscript", text: event.text });
-          await bestEffort(
-            "persisting the live transcript",
-            entry.sink?.persistModelTurn(event.text),
-          );
-          const role = entry.callRole ? `, ${entry.callRole}` : "";
-          tellOtherSessions(entry, `[${entry.botName}${role}]: ${event.text}`);
+          entry.pendingModelText += event.text;
           break;
         }
         case "closing":
@@ -596,14 +627,18 @@ async function pump(entry: LiveCallSession): Promise<void> {
           break;
         case "turnComplete":
           for (const pipe of [...entry.pipes]) pipe({ kind: "turnComplete" });
+          await flushLiveTurnText(entry, "both");
           break;
         case "interrupted":
           for (const pipe of [...entry.pipes]) pipe({ kind: "interrupted" });
+          // What the bot managed to say before the caller cut in is still its turn's words.
+          await flushLiveTurnText(entry, "model");
           break;
         case "toolCall":
           dispatchLiveToolCall(entry, event.call);
           break;
         case "closed":
+          await flushLiveTurnText(entry, "both");
           if (!entry.reopening) closeLiveSession(entry, event.reason);
           break;
         default:
@@ -613,6 +648,7 @@ async function pump(entry: LiveCallSession): Promise<void> {
   } catch (error) {
     if (!entry.reopening && entry.session === providerSession && !entry.closed) {
       getLogger().warn("the live voice session ended", { error, callId: entry.callId });
+      await flushLiveTurnText(entry, "both");
       closeLiveSession(entry);
     }
   }

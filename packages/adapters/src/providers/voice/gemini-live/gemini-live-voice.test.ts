@@ -93,6 +93,14 @@ describe("GeminiLiveVoiceProvider", () => {
     expect(setup.generationConfig.responseModalities).toEqual(["AUDIO"]);
     expect(setup.inputAudioTranscription).toEqual({});
     expect(setup.outputAudioTranscription).toEqual({});
+    expect(setup.realtimeInputConfig).toEqual({
+      automaticActivityDetection: {
+        disabled: false,
+        prefixSilenceDurationMs: 100,
+        silenceDurationMs: 1000,
+      },
+      activityHandling: "START_OF_ACTIVITY_INTERRUPTS_TRANSMISSION",
+    });
   });
 
   it("maps microphone frames and server content into session events", async () => {

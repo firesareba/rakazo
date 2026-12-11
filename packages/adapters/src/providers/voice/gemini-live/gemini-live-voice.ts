@@ -132,6 +132,17 @@ export class GeminiLiveSession implements LiveVoiceSession {
             setup: {
               model: `models/${this.request.model || DEFAULT_LIVE_MODEL}`,
               generationConfig,
+              // Turn-taking on a short silence, and new speech interrupting playback: the
+              // provider defaults leave both to chance, which reads as seconds of lag and
+              // a caller talking over a reply that never stops.
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  disabled: false,
+                  prefixSilenceDurationMs: 100,
+                  silenceDurationMs: 1000,
+                },
+                activityHandling: "START_OF_ACTIVITY_INTERRUPTS_TRANSMISSION",
+              },
               ...(this.request.tools?.length
                 ? {
                     tools: [

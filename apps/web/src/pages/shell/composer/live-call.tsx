@@ -32,12 +32,30 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
       callRef.current?.close();
       player.close();
     };
+    // Transcript fragments arrive several times a second while someone speaks; they grow
+    // the current turn's line, and a completed or interrupted turn starts a new one.
+    let turnEnded = true;
     const call = liveCallWithAudio(
       { callId },
       {
         onReady: (provider) => setDetail(provider),
-        onTranscript: (entry) => setTranscript((entries) => [...entries, entry].slice(-200)),
-        onInterrupted: () => player.flush(),
+        onTranscript: (entry) => {
+          setTranscript((entries) => {
+            const last = entries[entries.length - 1];
+            if (!turnEnded && last?.side === entry.side) {
+              return [...entries.slice(0, -1), { ...last, text: last.text + entry.text }];
+            }
+            turnEnded = false;
+            return [...entries, entry].slice(-200);
+          });
+        },
+        onTurnComplete: () => {
+          turnEnded = true;
+        },
+        onInterrupted: () => {
+          turnEnded = true;
+          player.flush();
+        },
         onClosed: (reason) => {
           shutdown();
           setStatus("ended");

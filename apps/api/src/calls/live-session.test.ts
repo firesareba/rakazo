@@ -246,14 +246,48 @@ describe("attachLivePipe", () => {
     await vi.waitFor(() => expect(heard.length).toBe(4));
     expect(heard[0]).toMatchObject({ kind: "audio" });
     expect(heard[2]).toEqual({ kind: "inputTranscript", text: "hello" });
-    expect(sink.persistUserTurn).toHaveBeenCalledWith("hello");
+    // Fragments are held until the turn completes, then persisted as one message.
+    expect(sink.persistUserTurn).not.toHaveBeenCalled();
+    driver.emit({ kind: "turnComplete" });
+    await vi.waitFor(() => expect(sink.persistUserTurn).toHaveBeenCalledWith("hello"));
     // A detach stops that pipe's delivery, and the other keeps going.
     second?.detached();
     heard.length = 0;
     driver.emit({ kind: "outputTranscript", text: "hi" });
     await vi.waitFor(() => expect(heard.length).toBe(1));
+    driver.emit({ kind: "turnComplete" });
     await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("hi"));
     void first;
+  });
+
+  it("persists one message per turn, not one per transcript fragment", async () => {
+    const driver = scriptedSession();
+    liveProvider(vi.fn().mockResolvedValue(driver.session));
+    const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
+    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+      botId: "bot-a",
+      callId: "call-agg",
+      sink,
+    });
+
+    driver.emit({ kind: "inputTranscript", text: "What ships " });
+    driver.emit({ kind: "inputTranscript", text: "Friday?" });
+    driver.emit({ kind: "outputTranscript", text: "The bridge " });
+    driver.emit({ kind: "outputTranscript", text: "ships Friday." });
+    expect(sink.persistUserTurn).not.toHaveBeenCalled();
+    expect(sink.persistModelTurn).not.toHaveBeenCalled();
+
+    driver.emit({ kind: "turnComplete" });
+    await vi.waitFor(() => expect(sink.persistUserTurn).toHaveBeenCalledTimes(1));
+    expect(sink.persistUserTurn).toHaveBeenCalledWith("What ships Friday?");
+    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledTimes(1));
+    expect(sink.persistModelTurn).toHaveBeenCalledWith("The bridge ships Friday.");
+
+    // A turn the caller cuts short is still persisted, as the words that were spoken.
+    driver.emit({ kind: "outputTranscript", text: "And also" });
+    driver.emit({ kind: "interrupted" });
+    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("And also"));
+    expect(sink.persistModelTurn).toHaveBeenCalledTimes(2);
   });
 
   it("reopens after provider closing without replacing the call's pipes or transcript state", async () => {
@@ -274,6 +308,7 @@ describe("attachLivePipe", () => {
     attachLivePipe("call-reopen", "bot-a", (frame) => frames.push(frame));
 
     first.emit({ kind: "outputTranscript", text: "before the cap" });
+    first.emit({ kind: "turnComplete" });
     await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("before the cap"));
     first.emit({ kind: "closing" });
     first.emit({ kind: "closed", reason: "session cap" });
@@ -281,6 +316,7 @@ describe("attachLivePipe", () => {
     await vi.waitFor(() => expect(liveSessionFor("call-reopen")).toBe(second.session));
 
     second.emit({ kind: "outputTranscript", text: "after the cap" });
+    second.emit({ kind: "turnComplete" });
     await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("after the cap"));
     expect(frames.map((frame) => frame.kind)).not.toContain("closed");
     expect(frames.map((frame) => frame.kind)).toContain("closing");
@@ -348,13 +384,16 @@ describe("attachLivePipe", () => {
     });
 
     forge.emit({ kind: "outputTranscript", text: "The bridge is ready." });
+    forge.emit({ kind: "turnComplete" });
     await vi.waitFor(() =>
       expect(sage.session.texts).toContain("[Forge, Head of engineering]: The bridge is ready."),
     );
 
-    // Both sessions hear the caller; the words are persisted and forwarded once.
+    // Both sessions hear the caller; the words are persisted and forwarded once, when
+    // the claiming session's turn completes.
     forge.emit({ kind: "inputTranscript", text: "What ships Friday?" });
     sage.emit({ kind: "inputTranscript", text: "What ships Friday?" });
+    forge.emit({ kind: "turnComplete" });
     await vi.waitFor(() =>
       expect(
         forgeSink.persistUserTurn.mock.calls.length + sageSink.persistUserTurn.mock.calls.length,
