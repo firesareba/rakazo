@@ -67,12 +67,15 @@ export function IncomingCall({
   bots,
   transcribe,
   live,
+  onLiveCall,
   onAnswered,
 }: {
   bots: readonly Pick<Bot, "id" | "name" | "color" | "avatarSet" | "incomingCall">[];
   transcribe?: boolean;
   /** The provider holds live sessions, so the answered call needs no transcription model. */
   live?: boolean;
+  /** Opens the raw-audio live pipe when the server opened a live session for this call. */
+  onLiveCall?: (callId: string) => void;
   onAnswered: (botId: string) => void;
 }) {
   const { t } = useLingui();
@@ -180,6 +183,11 @@ export function IncomingCall({
       if (getSnapshot() || !mounted.current || selectedSpaceId() !== context.spaceId) {
         // Another call or view took over. Close the accepted call without replacing it.
         void bestEffort("close superseded incoming call", rpc.threads.endCall(target, { context }));
+        return;
+      }
+      if (answered.live && onLiveCall) {
+        onLiveCall(call.callId);
+        onAnswered(bot.id);
         return;
       }
       startCall({

@@ -57,6 +57,12 @@ export async function recordClip(
   until?: AbortSignal,
   /** The microphone's loudness from 0 (silence) to 1, each time it is measured. */
   onLevel?: (level: number) => void,
+  /**
+   * Record WAV PCM instead of compressed audio. A call's live session takes raw PCM, and a
+   * compressed container labeled as PCM is rejected by the provider; providers that
+   * transcribe uploads accept WAV too. iOS only: other platforms keep their compressed clip.
+   */
+  options?: { pcm?: boolean },
 ): Promise<VoiceClip | null> {
   const { AudioModule, RecordingPresets } = await import("expo-audio");
   if (signal.aborted) return null;
@@ -80,9 +86,19 @@ export async function recordClip(
     const platformOptions =
       Platform.OS === "ios" ? preset.ios : Platform.OS === "android" ? preset.android : preset.web;
     const bitRate = 48_000;
+    const pcmIos = options?.pcm === true && Platform.OS === "ios";
     recorder = new AudioModule.AudioRecorder({
       ...preset,
       ...platformOptions,
+      ...(pcmIos
+        ? {
+            extension: ".wav",
+            outputFormat: "lpcm",
+            linearPCMBitDepth: 16,
+            linearPCMIsBigEndian: false,
+            linearPCMIsFloat: false,
+          }
+        : {}),
       // Speech clips should stay small enough to upload over a mobile connection.
       sampleRate: 16_000,
       numberOfChannels: 1,
@@ -137,7 +153,11 @@ export async function recordClip(
     deleteQuietly(uri);
     return {
       base64,
-      mimeType: Platform.OS === "web" ? (preset.web.mimeType ?? "audio/webm") : "audio/m4a",
+      mimeType: pcmIos
+        ? "audio/wav"
+        : Platform.OS === "web"
+          ? (preset.web.mimeType ?? "audio/webm")
+          : "audio/m4a",
     };
   } finally {
     recorder?.release();

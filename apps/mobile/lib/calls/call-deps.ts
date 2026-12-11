@@ -90,7 +90,9 @@ export function productionDeps({
     dictate: dictateTurn,
     record: async (signal) => {
       await ensureVoiceConsent(await callContext());
-      return recordClip(signal);
+      // Call clips go to the call's live session when one holds the call, which takes raw
+      // PCM; compressed containers are rejected there. Composer dictation keeps its codec.
+      return recordClip(signal, undefined, undefined, { pcm: true });
     },
     transcribe: async (clip, signal) =>
       transcribeClip(clip, signal, await callContext(), { callId: sessionCallId, autoLanguage }),

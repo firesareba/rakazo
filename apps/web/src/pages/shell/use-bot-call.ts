@@ -9,12 +9,19 @@ export function useBotCall({
   voiceStatus,
   openVoiceSettings,
   onCallError,
+  onLiveCall,
 }: {
   phoneCallsEnabled: boolean;
   voiceStatus: VoiceStatus | null;
   openVoiceSettings: () => void;
   /** Shows why a call could not start, where the caller pressed Call. */
   onCallError: (message: string) => void;
+  /**
+   * Opens the raw-audio live pipe for a call the server opened a live session for, when the
+   * shell offers one. A live session carries the caller's speech itself, so the turn-based
+   * call window (and its dictation) is skipped entirely.
+   */
+  onLiveCall?: (callId: string) => void;
 }) {
   const call = useCallSession();
   /** Calls a bot, or opens voice settings first when no voice is connected. */
@@ -28,6 +35,10 @@ export function useBotCall({
       // The server owns the call: it opens the live session and declares the bot's tools to
       // it, so the browser joins a session that already exists.
       const opened = await rpc.threads.startCall({ botId: bot.id });
+      if (opened.live && onLiveCall) {
+        onLiveCall(opened.callId);
+        return;
+      }
       startCall({
         botId: bot.id,
         botName: bot.name,
@@ -54,6 +65,10 @@ export function useBotCall({
     if (!representative) return;
     try {
       const opened = await rpc.threads.startCall({ groupId: group.id });
+      if (opened.live && onLiveCall) {
+        onLiveCall(opened.callId);
+        return;
+      }
       startCall({
         botId: representative.botId,
         groupId: group.id,

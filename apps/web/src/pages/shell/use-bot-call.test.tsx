@@ -95,4 +95,33 @@ describe("useBotCall group calls", () => {
       }),
     );
   });
+
+  it("opens the raw-audio live pipe instead of the turn call when the shell offers one", async () => {
+    vi.mocked(rpc.threads.startCall).mockResolvedValue({ callId: "call-group-1", live: true });
+    const onLiveCall = vi.fn();
+    let api: ReturnType<typeof useBotCall> | undefined;
+    function Harness() {
+      api = useBotCall({
+        phoneCallsEnabled: true,
+        voiceStatus: {
+          configured: true,
+          ready: true,
+          transcribe: false,
+          live: true,
+          provider: "gemini-live",
+          voiceId: "voice-1",
+        },
+        openVoiceSettings: vi.fn(),
+        onCallError: vi.fn(),
+        onLiveCall,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+
+    await act(async () => api!.callGroup(group));
+
+    expect(onLiveCall).toHaveBeenCalledWith("call-group-1");
+    expect(startCall).not.toHaveBeenCalled();
+  });
 });

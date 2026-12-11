@@ -11,6 +11,7 @@ import { isVoiceProviderFailure } from "../voice/http-errors.js";
 import type { VoiceDeps } from "./voice.js";
 import {
   disconnectVoiceCredential,
+  liveTurnPcm,
   MAX_SPEAK_REQUEST_BYTES,
   MAX_TRANSCRIBE_REQUEST_BYTES,
   persistVoiceCredential,
@@ -62,6 +63,57 @@ describe("toVoiceStatus", () => {
       provider: null,
       voiceId: "",
     });
+  });
+});
+
+describe("liveTurnPcm", () => {
+  /** A minimal WAV file in the given format, holding the given PCM bytes. */
+  function wav(bytes: Uint8Array, format: { sampleRate: number; channels: number; bits: number }) {
+    const out = new Uint8Array(44 + bytes.length);
+    const view = new DataView(out.buffer);
+    const text = (offset: number, value: string) => {
+      for (let i = 0; i < value.length; i++) out[offset + i] = value.charCodeAt(i);
+    };
+    text(0, "RIFF");
+    view.setUint32(4, 36 + bytes.length, true);
+    text(8, "WAVE");
+    text(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, format.channels, true);
+    view.setUint32(24, format.sampleRate, true);
+    view.setUint32(28, format.sampleRate * format.channels * (format.bits / 8), true);
+    view.setUint16(32, format.channels * (format.bits / 8), true);
+    view.setUint16(34, format.bits, true);
+    text(36, "data");
+    view.setUint32(40, bytes.length, true);
+    out.set(bytes, 44);
+    return out;
+  }
+
+  const pcm = new Uint8Array([1, 0, 2, 0, 3, 0]);
+
+  it("unwraps a 16 kHz mono WAV clip to its PCM data", () => {
+    expect(
+      liveTurnPcm(wav(pcm, { sampleRate: 16000, channels: 1, bits: 16 }), "audio/wav"),
+    ).toEqual(pcm);
+  });
+
+  it("passes raw PCM through and refuses compressed containers", () => {
+    expect(liveTurnPcm(pcm, "audio/pcm")).toEqual(pcm);
+    expect(liveTurnPcm(pcm, "audio/webm")).toBeUndefined();
+    expect(
+      liveTurnPcm(wav(pcm, { sampleRate: 16000, channels: 1, bits: 16 }), "audio/m4a"),
+    ).toBeUndefined();
+  });
+
+  it("refuses WAV in any other format", () => {
+    expect(
+      liveTurnPcm(wav(pcm, { sampleRate: 44100, channels: 1, bits: 16 }), "audio/wav"),
+    ).toBeUndefined();
+    expect(
+      liveTurnPcm(wav(pcm, { sampleRate: 16000, channels: 2, bits: 16 }), "audio/wav"),
+    ).toBeUndefined();
   });
 });
 

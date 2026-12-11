@@ -184,6 +184,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
     openVoiceSettings: () => openSettings("voice"),
     // A call the server refuses is reported where the caller pressed Call.
     onCallError: (message) => composer.setSendError(message),
+    onLiveCall: (callId) => setOverlay({ kind: "live-call", callId }),
   });
   const { mobileSidebarOpen, setMobileSidebarOpen, swipeHandlers } = useMobileSidebar();
   const isMobileSidebar = useIsMobile();
@@ -849,9 +850,9 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
         bots={bootstrapMe?.phoneCallsEnabled ? bots : []}
         transcribe={voiceStatus ? Boolean(voiceStatus.transcribe) : undefined}
         live={voiceStatus ? Boolean(voiceStatus.live) : undefined}
+        onLiveCall={(callId) => setOverlay({ kind: "live-call", callId })}
         onAnswered={(botId) => navigate(`/app/${botId}`)}
       />
-
       <ShellSidePanel
         rpc={rpc}
         panel={panel}
@@ -892,7 +893,6 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
         modelFocusRequest={modelFocusRequest}
         onClearBot={(bot) => dialogs.setClearTarget({ kind: "bot", chat: bot })}
       />
-
       <Suspense fallback={null}>
         <ShellDialogs
           dialogs={dialogs}

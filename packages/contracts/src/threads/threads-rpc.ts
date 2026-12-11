@@ -182,7 +182,7 @@ export const threadsRpc = {
             .regex(/^[^:]+$/),
         }),
       )
-      .output(z.object({ opening: z.string(), reason: z.string() })),
+      .output(z.object({ opening: z.string(), reason: z.string(), live: z.boolean().optional() })),
     /** The user turned the bot's call down, asked for it later, or it rang out. */
     declineCall: oc
       .input(

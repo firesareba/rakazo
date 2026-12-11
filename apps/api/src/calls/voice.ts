@@ -802,6 +802,50 @@ export async function synthesizeVoice(
   );
 }
 
+/**
+ * The raw 16 kHz mono PCM16 a live turn needs, from a PCM or WAV clip. WAV is unwrapped to
+ * its data chunk, and only the exact format the pipe speaks is accepted; compressed
+ * containers return undefined rather than being mislabeled as PCM.
+ */
+export function liveTurnPcm(audio: Uint8Array, mimeType: string): Uint8Array | undefined {
+  const mime = mimeType.toLowerCase();
+  if (mime.includes("pcm") || mime.includes("l16") || mime.includes("x-raw")) return audio;
+  if (!mime.includes("wav")) return undefined;
+  const text = (offset: number) => new TextDecoder().decode(audio.subarray(offset, offset + 4));
+  if (audio.length < 44 || text(0) !== "RIFF" || text(8) !== "WAVE") return undefined;
+  const view = new DataView(audio.buffer, audio.byteOffset, audio.byteLength);
+  let format:
+    | { audioFormat: number; channels: number; sampleRate: number; bits: number }
+    | undefined;
+  for (let offset = 12; offset + 8 <= audio.length; ) {
+    const id = text(offset);
+    const size = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    if (id === "fmt " && size >= 16) {
+      format = {
+        audioFormat: view.getUint16(start, true),
+        channels: view.getUint16(start + 2, true),
+        sampleRate: view.getUint32(start + 4, true),
+        bits: view.getUint16(start + 14, true),
+      };
+    }
+    if (id === "data") {
+      if (
+        !format ||
+        format.audioFormat !== 1 ||
+        format.channels !== 1 ||
+        format.sampleRate !== 16000 ||
+        format.bits !== 16
+      ) {
+        return undefined;
+      }
+      return audio.subarray(start, Math.min(start + size, audio.length));
+    }
+    offset = start + size + (size % 2);
+  }
+  return undefined;
+}
+
 export async function transcribeVoice(
   deps: VoiceDeps,
   actor: Actor,
@@ -815,15 +859,15 @@ export async function transcribeVoice(
 ) {
   input.signal?.throwIfAborted();
   // The call's live session transcribes the user's turn itself, on the same session the
-  // reply is spoken from; the client keeps its existing shape.
-  const live = input.callId ? liveSessionFor(input.callId) : undefined;
-  if (live) {
-    const turn = await runLiveTurn(
-      input.callId!,
-      { audio: input.audio, sampleRate: 16000 },
-      input.signal,
-    );
-    if (turn?.text !== undefined) return { text: turn.text };
+  // reply is spoken from; the client keeps its existing shape. Only raw PCM may be fed to
+  // it: a compressed container (webm/opus, m4a) sent as PCM is rejected by the provider
+  // and kills the session, so anything else falls through to ordinary transcription.
+  if (input.callId && liveSessionFor(input.callId)) {
+    const pcm = liveTurnPcm(input.audio, input.mimeType);
+    if (pcm) {
+      const turn = await runLiveTurn(input.callId, { audio: pcm, sampleRate: 16000 }, input.signal);
+      if (turn?.text !== undefined) return { text: turn.text };
+    }
   }
   const loaded = await loadDefaultVoiceCredential(
     deps,

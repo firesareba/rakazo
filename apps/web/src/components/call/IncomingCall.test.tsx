@@ -273,6 +273,34 @@ it.each([false, true])(
   },
 );
 
+it("opens the raw-audio live pipe when the answered call has a live session", async () => {
+  vi.mocked(rpc.threads.answerCall).mockResolvedValue({
+    opening: "Ready?",
+    reason: "Review",
+    live: true,
+  });
+  const onLiveCall = vi.fn();
+  const onAnswered = vi.fn();
+  act(() =>
+    root.render(
+      <IncomingCall
+        bots={[bot("call-1", start + 45_000)]}
+        onLiveCall={onLiveCall}
+        onAnswered={onAnswered}
+      />,
+    ),
+  );
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent === "Answer")!
+      .click(),
+  );
+
+  expect(onLiveCall).toHaveBeenCalledWith("call-1");
+  expect(startCall).not.toHaveBeenCalled();
+  expect(onAnswered).toHaveBeenCalledWith("bot-1");
+});
+
 it("sends nothing for an answer that lands while the page reloads for another session", async () => {
   const deliver = deferred<{ opening: string; reason: string }>();
   vi.mocked(rpc.threads.answerCall).mockReturnValue(deliver.promise);
