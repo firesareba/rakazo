@@ -8,6 +8,7 @@ import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
   isUniqueViolation,
+  storedMessageBlocks,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { MeetingContext } from "./live-meeting.prompt.js";
@@ -317,13 +318,67 @@ async function declaredTools(
  */
 async function liveSystemInstruction(
   deps: VoiceDeps & { prisma: PrismaClient },
-  actor: Pick<Actor, "spaceId">,
-  input: { botId?: string; meeting?: MeetingContext },
+  actor: Pick<Actor, "spaceId" | "userId">,
+  input: { botId?: string; threadId?: string; meeting?: MeetingContext },
 ): Promise<string | undefined> {
   const own = input.botId ? await botInstructions(deps, actor, input.botId) : undefined;
-  const meeting = input.meeting ? `\n\n${liveMeetingInstruction(input.meeting)}` : "";
-  if (!own && !meeting) return undefined;
-  return `${own ?? ""}${meeting}`;
+  const meeting = input.meeting ? liveMeetingInstruction(input.meeting) : undefined;
+  if (!own && !meeting && !input.threadId) return undefined;
+  // The bot's brief alone leaves the session blind to the conversation it is joining: seed
+  // who is calling and what this chat has already said, bounded so setup stays small. A
+  // failed read leaves the brief only, never a call that cannot start.
+  const context = input.threadId
+    ? await bestEffort(
+        "loading the call's recent conversation",
+        liveCallContext(deps, actor, input.threadId, Boolean(meeting)),
+      )
+    : undefined;
+  const parts = [own, context, meeting].filter((part): part is string => Boolean(part));
+  return parts.length ? parts.join("\n\n") : undefined;
+}
+
+/** Who is calling, and the last stretch of this chat's conversation, as session context. */
+async function liveCallContext(
+  deps: VoiceDeps & { prisma: PrismaClient },
+  actor: Pick<Actor, "userId">,
+  threadId: string,
+  callerNamedByMeeting: boolean,
+): Promise<string | undefined> {
+  const caller = await deps.prisma.user.findUnique({
+    where: { id: actor.userId },
+    select: { name: true },
+  });
+  const callerName = caller?.name?.trim() || "the caller";
+  const rows = await deps.prisma.message.findMany({
+    where: { threadId },
+    orderBy: { seq: "desc" },
+    take: 20,
+    select: { id: true, role: true, blocks: true },
+  });
+  const lines: string[] = [];
+  for (const row of [...rows].reverse()) {
+    const text = storedMessageBlocks(row)
+      .flatMap((block) => (block.kind === "text" ? [block.text.trim()] : []))
+      .filter(Boolean)
+      .join(" ")
+      .slice(0, 500);
+    if (!text) continue;
+    const speaker = row.role === "user" ? callerName : "You";
+    const last = lines[lines.length - 1];
+    if (last?.startsWith(`${speaker}:`)) lines[lines.length - 1] = `${last} ${text}`;
+    else lines.push(`${speaker}: ${text}`);
+  }
+  while (lines.join("\n").length > 6000 && lines.length > 1) lines.shift();
+  const parts: string[] = [];
+  if (!callerNamedByMeeting && caller?.name?.trim()) {
+    parts.push(`You are speaking with ${caller.name.trim()}.`);
+  }
+  if (lines.length) {
+    parts.push(
+      `Recent conversation in this chat, for context. Do not repeat it back unless the caller asks about it:\n${lines.join("\n")}`,
+    );
+  }
+  return parts.length ? parts.join("\n\n") : undefined;
 }
 
 async function botInstructions(

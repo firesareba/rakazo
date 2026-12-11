@@ -179,6 +179,36 @@ describe("openLiveForCall", () => {
     );
   });
 
+  it("seeds the session with the caller and the recent conversation", async () => {
+    const openLive = vi.fn().mockResolvedValue(stubSession([]));
+    liveProvider(openLive);
+    const base = deps({ bot: { instructions: "Be brief." } });
+    const withContext = {
+      ...base,
+      prisma: {
+        ...base.prisma,
+        user: { findUnique: vi.fn().mockResolvedValue({ name: "Simha" }) },
+        // Newest first, as the query asks for them.
+        message: {
+          findMany: vi.fn().mockResolvedValue([
+            { id: "m2", role: "bot", blocks: [{ kind: "text", text: "Not yet, checking now." }] },
+            { id: "m1", role: "user", blocks: [{ kind: "text", text: "Did the deploy finish?" }] },
+          ]),
+        },
+      },
+    };
+    await openLiveForCall(withContext as never, actor, {
+      callId: "call-ctx",
+      botId: "bot-a",
+      threadId: "thread-1",
+    });
+    const instruction = openLive.mock.calls[0]?.[0].systemInstruction as string;
+    expect(instruction).toContain("Be brief.");
+    expect(instruction).toContain("You are speaking with Simha.");
+    expect(instruction).toContain("Simha: Did the deploy finish?");
+    expect(instruction).toContain("You: Not yet, checking now.");
+  });
+
   it("refuses a provider that cannot hold live sessions", async () => {
     const openLive = vi.fn();
     vi.spyOn(adapters, "createVoiceProvider").mockReturnValue({

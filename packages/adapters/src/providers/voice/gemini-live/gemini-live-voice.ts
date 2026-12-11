@@ -138,7 +138,10 @@ export class GeminiLiveSession implements LiveVoiceSession {
               realtimeInputConfig: {
                 automaticActivityDetection: {
                   disabled: false,
-                  silenceDurationMs: 1000,
+                  startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                  prefixPaddingMs: 100,
+                  endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                  silenceDurationMs: 600,
                 },
                 activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
               },
