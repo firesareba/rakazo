@@ -73,10 +73,13 @@ afterEach(() => {
 });
 
 describe("LiveAudioPlayer", () => {
+  /** One full playback batch (over the 120 ms decode threshold). */
+  const batch = () => new Uint8Array(6000);
+
   it("stops current and queued sources on interruption", async () => {
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const player = new LiveAudioPlayer();
-    player.push(new Uint8Array([1, 2]));
+    player.push(batch());
     await flush();
     const context = FakeAudioContext.current!;
     context.decodes[0]!.resolve({ duration: 0.1 });
@@ -85,7 +88,7 @@ describe("LiveAudioPlayer", () => {
     player.flush();
     expect(context.sources[0]?.stop).toHaveBeenCalledOnce();
 
-    player.push(new Uint8Array([3, 4]));
+    player.push(batch());
     await flush();
     context.decodes[1]!.resolve({ duration: 0.1 });
     await flush();
@@ -96,7 +99,7 @@ describe("LiveAudioPlayer", () => {
   it("does not start a frame whose decode finishes after a flush", async () => {
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const player = new LiveAudioPlayer();
-    player.push(new Uint8Array([1, 2]));
+    player.push(batch());
     await flush();
     const context = FakeAudioContext.current!;
     player.flush();
@@ -108,8 +111,8 @@ describe("LiveAudioPlayer", () => {
   it("plays chunks in their original order for each bot", async () => {
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const player = new LiveAudioPlayer();
-    player.push(new Uint8Array([1]), "bot-a");
-    player.push(new Uint8Array([2]), "bot-a");
+    player.push(batch(), "bot-a");
+    player.push(batch(), "bot-a");
     await flush();
     const context = FakeAudioContext.current!;
     expect(context.sources).toHaveLength(0);
@@ -120,6 +123,24 @@ describe("LiveAudioPlayer", () => {
     expect(context.sources).toHaveLength(2);
     expect(context.sources[0]?.start).toHaveBeenCalledWith(10);
     expect(context.sources[1]?.start).toHaveBeenCalledWith(10.1);
+  });
+
+  it("decodes in batches instead of falling behind on per-chunk decodes", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    const player = new LiveAudioPlayer();
+    for (let i = 0; i < 5; i++) player.push(new Uint8Array(1000));
+    await flush();
+    // Nothing decoded yet: the context is only created by the first decode.
+    expect(FakeAudioContext.current).toBeUndefined();
+
+    player.push(new Uint8Array(1000));
+    await flush();
+    const context = FakeAudioContext.current!;
+    expect(context.decodes).toHaveLength(1);
+    context.decodes[0]!.resolve({ duration: 0.25 });
+    await flush();
+    expect(context.sources).toHaveLength(1);
+    expect(context.sources[0]?.start).toHaveBeenCalledWith(10);
   });
 });
 

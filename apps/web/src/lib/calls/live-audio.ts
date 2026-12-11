@@ -148,12 +148,18 @@ function handleFrame(
   }
 }
 
+/** Audio gathered before one decode: 120 ms at the provider's rate. Decoding every small
+ * chunk through a serial chain falls behind realtime and delays playback by seconds. */
+const PLAYBACK_BATCH_BYTES = 5760;
+
 /** Plays back the provider's audio chunks without gaps, and stops on a moment's notice. */
 export class LiveAudioPlayer {
   private context?: AudioContext;
   /** One playback timeline per bot, so participants can overlap without queuing behind each other. */
   private nextStarts = new Map<string, number>();
   private pending = new Map<string, Promise<void>>();
+  /** Chunks received but not yet at a full batch to decode, per bot. */
+  private batch = new Map<string, { chunks: Uint8Array[]; bytes: number }>();
   private sources = new Map<string, Set<AudioBufferSourceNode>>();
   private generations = new Map<string, number>();
   private closed = false;
@@ -166,10 +172,22 @@ export class LiveAudioPlayer {
   push(pcm: Uint8Array, botId = ""): void {
     if (this.closed) return;
     const generation = this.generations.get(botId) ?? 0;
+    const pending = this.batch.get(botId) ?? { chunks: [], bytes: 0 };
+    pending.chunks.push(pcm);
+    pending.bytes += pcm.byteLength;
+    this.batch.set(botId, pending);
+    if (pending.bytes < PLAYBACK_BATCH_BYTES) return;
+    this.batch.delete(botId);
+    const merged = new Uint8Array(pending.bytes);
+    let offset = 0;
+    for (const chunk of pending.chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
     const previous = this.pending.get(botId) ?? Promise.resolve();
     const next = bestEffort(
       "decode live call audio",
-      previous.then(() => this.play(pcm, botId, generation)),
+      previous.then(() => this.play(merged, botId, generation)),
     );
     this.pending.set(botId, next);
   }
@@ -209,6 +227,7 @@ export class LiveAudioPlayer {
   flush(botId?: string): void {
     const stop = (id: string) => {
       this.nextStarts.delete(id);
+      this.batch.delete(id);
       this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
       for (const source of this.sources.get(id) ?? []) source.stop();
       this.sources.delete(id);
@@ -218,6 +237,7 @@ export class LiveAudioPlayer {
         ...this.nextStarts.keys(),
         ...this.sources.keys(),
         ...this.pending.keys(),
+        ...this.batch.keys(),
       ]))
         stop(id);
       this.pending.clear();
