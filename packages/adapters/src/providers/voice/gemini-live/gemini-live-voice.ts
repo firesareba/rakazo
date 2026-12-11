@@ -132,19 +132,10 @@ export class GeminiLiveSession implements LiveVoiceSession {
             setup: {
               model: `models/${this.request.model || DEFAULT_LIVE_MODEL}`,
               generationConfig,
-              // Turn-taking on a short silence, and new speech interrupting playback: the
-              // provider defaults leave both to chance, which reads as seconds of lag and
-              // a caller talking over a reply that never stops.
-              realtimeInputConfig: {
-                automaticActivityDetection: {
-                  disabled: false,
-                  startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-                  prefixPaddingMs: 100,
-                  endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-                  silenceDurationMs: 600,
-                },
-                activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
-              },
+              // No realtimeInputConfig: Gemini Live detects speech activity and turn ends
+              // itself by default, and interrupts its own playback on new activity. That
+              // turn-taking is the model's to manage; overriding it here only replaced
+              // tuned defaults with guesses.
               ...(this.request.tools?.length
                 ? {
                     tools: [

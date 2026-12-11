@@ -93,16 +93,8 @@ describe("GeminiLiveVoiceProvider", () => {
     expect(setup.generationConfig.responseModalities).toEqual(["AUDIO"]);
     expect(setup.inputAudioTranscription).toEqual({});
     expect(setup.outputAudioTranscription).toEqual({});
-    expect(setup.realtimeInputConfig).toEqual({
-      automaticActivityDetection: {
-        disabled: false,
-        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-        prefixPaddingMs: 100,
-        endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-        silenceDurationMs: 600,
-      },
-      activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
-    });
+    // Turn detection is the provider's own: no realtimeInputConfig override is sent.
+    expect(setup.realtimeInputConfig).toBeUndefined();
   });
 
   it("maps microphone frames and server content into session events", async () => {
