@@ -108,5 +108,8 @@ Green at code HEAD `af920c0e0`: api calls 156, mobile call session 159, web 3130
 errors, mobile and web typechecks clean. The 2026-12-07 evidence caveats stand:
 runtime duplex is still undemonstrated — the BlackHole assert (scripted WAV →
 transcript → reply audio → barge-in), the group-call simulator run, and the Layer 2
-device pass remain. The owner approved speaker testing on 2026-12-10, so acoustic
-injection may now be used when announced; BlackHole stays the deterministic default.
+device pass remain. Speaker testing was approved and then revoked on 2026-12-10 after a
+round-3 call crashed the app in the pipe-retry path (HANDOFF.md, "2026-12-10 later"); the
+fix is built and unit-verified but not runtime-verified. Acoustic speaker-to-mic injection
+is not to be used again; a virtual loopback device into the simulator input is the
+deterministic route.

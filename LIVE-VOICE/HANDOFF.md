@@ -377,10 +377,11 @@ invalid-format continue after a rebuild) are still open. Item 4's rapid
 attach/detach and duplicate-pipe concerns are now partially guarded server-side by the
 frame/rate limits, but no dedicated tests exist for rapid attach/detach yet.
 
-**The owner approved speaker testing on 2026-12-10** ("speaker tests are okay now").
-The never-play-Mac-audio hard rule is lifted for announced tests: state what will play
-before playing it, keep levels moderate, and prefer the BlackHole deterministic route
-(TESTING.md Layer 1) whenever it can do the job.
+**The owner approved speaker testing on 2026-12-10, then revoked it the same evening**
+(see the later section below): do not play audio into speakers hoping the Mac microphone
+picks it up. The mic's echo cancellation negates that loopback by design, and the test clip
+in fact played to the owner's AirPods. The deterministic route remains a virtual loopback
+device feeding the simulator input (TESTING.md Layer 1).
 
 Remaining before any PR (owner tests personally; no PR without explicit approval):
 
@@ -391,3 +392,37 @@ Remaining before any PR (owner tests personally; no PR without explicit approval
    frames → barge-in flush.
 4. Group-call simulator run: group entry, per-bot playback, meeting fan-out.
 5. Layer 2 device matrix, then the PR gate (PR-GATE.md).
+
+## 2026-12-10 later: app crash on pipe retry; speaker testing revoked
+
+During the round-3 simulator call (`4ecda41c…`, server `gemini-live-mobile19`), the socket
+dropped at 18:01:46 and the app **crashed at 18:01:56** (SIGABRT, incident
+`0DE7A5B0-…`): AudioToolbox aborted inside `AURemoteIO::Start` (`_ReportRPCTimeout`) from
+`LiveAudioSession.buildGraph` → `candidate.start()` (`LiveAudioSession.swift:257`), while
+the previous session was still deallocating its engine on the URLSession delegate queue
+(`readLoop` closure, `:587`). Contributing defects, all in the retry path:
+
+- JS retried **immediately** after a drop (the backoff was removed for test convenience in
+  `fd50d3f69`).
+- Native emitted the JS `error` frame **before** tearing down.
+- The module replaced the session without waiting for the old one to deallocate.
+- `stop()` was unsynchronized, so two queues could tear down one engine at once.
+
+Fix (`a2a4ea503`): teardown runs before the error frame; teardown is serialized
+(`teardownLock`, lock-backed `stopped`); a `RetirementToken` (declared before the engine so
+it is released after it) lets the module wait for full deallocation (5 s cap) before a
+replacement starts; the JS retry backoff is restored (500 ms doubling, abortable). That
+work also surfaced a latent bug in the first delayed-retry draft: an async function passed
+to `bestEffort` is never invoked, because `bestEffort` awaits a promise.
+
+Verification: Xcode build green; mobile call-session 159/159 and mobile `tsc` clean on the
+VPS. **Not runtime-verified.** Reproducing needs a mid-call socket drop followed by the
+retry, on simulator or device, and confirming no crash; until that is observed, treat the
+crash as mitigated by construction, not proven fixed. No speaker playback was involved in
+the verification.
+
+Speaker testing: the owner revoked it after the round-3 clip played to their AirPods while
+the simulator listened to the built-in mic. Zero user transcripts persisted for the call
+(only greeting fragments, as before). Do not use acoustic speaker-to-mic injection again,
+approved or not; use a virtual loopback device into the simulator input, set up with the
+owner present.
