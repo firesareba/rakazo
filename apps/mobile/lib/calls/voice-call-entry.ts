@@ -42,7 +42,16 @@ export async function resolveVoiceCallPlan(
   // the caller itself. Load the status first for calls so the device shortcut below cannot
   // settle the plan before a live provider is known. Live counts only for calls: composer
   // dictation has no session to borrow, so it still needs real transcription.
-  const loadedStatus = purpose === "call" ? await deps.loadVoiceStatus() : undefined;
+  // A status read that fails must not stop a device-only call that never needed it; without
+  // the shortcut the load below runs again and its failure is the caller's to show.
+  let loadedStatus: VoiceCallStatus | undefined;
+  if (purpose === "call") {
+    try {
+      loadedStatus = await deps.loadVoiceStatus();
+    } catch {
+      loadedStatus = undefined;
+    }
+  }
   const live = purpose === "call" && loadedStatus?.live === true;
   if (deviceVoiceEnabled && deviceDictationAvailable && !live) {
     return { kind: "device", transcribe: false };
