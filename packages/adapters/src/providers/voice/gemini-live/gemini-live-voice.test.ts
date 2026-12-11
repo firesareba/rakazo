@@ -96,10 +96,9 @@ describe("GeminiLiveVoiceProvider", () => {
     expect(setup.realtimeInputConfig).toEqual({
       automaticActivityDetection: {
         disabled: false,
-        prefixSilenceDurationMs: 100,
         silenceDurationMs: 1000,
       },
-      activityHandling: "START_OF_ACTIVITY_INTERRUPTS_TRANSMISSION",
+      activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
     });
   });
 
