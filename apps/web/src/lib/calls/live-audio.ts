@@ -350,6 +350,19 @@ export class LiveAudioPlayer {
  * mean the caller is talking over the reply. Fires once per utterance; the provider's own
  * interruption signal stays the primary path, this covers playback the provider missed.
  */
+/** RMS level of a PCM16 frame, 0 for silence. */
+function pcmRms(pcm: Uint8Array): number {
+  const samples = Math.floor(pcm.byteLength / 2);
+  if (!samples) return 0;
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let sum = 0;
+  for (let i = 0; i < samples; i += 1) {
+    const value = view.getInt16(i * 2, true) / 32768;
+    sum += value * value;
+  }
+  return Math.sqrt(sum / samples);
+}
+
 export class BargeInDetector {
   private loudMs = 0;
   private fired = false;
@@ -367,19 +380,45 @@ export class BargeInDetector {
     }
     const samples = Math.floor(pcm.byteLength / 2);
     if (!samples) return false;
-    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-    let sum = 0;
-    for (let i = 0; i < samples; i += 1) {
-      const value = view.getInt16(i * 2, true) / 32768;
-      sum += value * value;
-    }
-    const rms = Math.sqrt(sum / samples);
-    this.loudMs = rms >= this.threshold ? this.loudMs + samples / 16 : 0;
+    this.loudMs = pcmRms(pcm) >= this.threshold ? this.loudMs + samples / 16 : 0;
     if (this.loudMs >= this.sustainedMs && !this.fired) {
       this.fired = true;
       return true;
     }
     return false;
+  }
+}
+
+/**
+ * Hybrid end-of-turn, the documented fast path: speech heard locally, then sustained quiet
+ * means the caller is done. Firing sends `audioStreamEnd`, which finalizes the turn at
+ * once instead of waiting out the session's own silence window; the session's detection
+ * remains the fallback when this misses.
+ */
+export class SpeechEndDetector {
+  private speaking = false;
+  private silenceMs = 0;
+
+  constructor(
+    private readonly threshold = 0.03,
+    private readonly silenceMsNeeded = 500,
+  ) {}
+
+  /** True once, when sustained quiet follows speech: the turn is over. */
+  feed(pcm: Uint8Array): boolean {
+    const samples = Math.floor(pcm.byteLength / 2);
+    if (!samples) return false;
+    if (pcmRms(pcm) >= this.threshold) {
+      this.speaking = true;
+      this.silenceMs = 0;
+      return false;
+    }
+    if (!this.speaking) return false;
+    this.silenceMs += samples / 16;
+    if (this.silenceMs < this.silenceMsNeeded) return false;
+    this.speaking = false;
+    this.silenceMs = 0;
+    return true;
   }
 }
 
@@ -409,7 +448,12 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
   close(): void;
 }> {
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      sampleRate: LIVE_INPUT_RATE,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+    },
   });
   const context = new AudioContext({ sampleRate: LIVE_INPUT_RATE });
   const source = context.createMediaStreamSource(stream);

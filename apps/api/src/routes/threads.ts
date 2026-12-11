@@ -38,7 +38,7 @@ import {
 import { bestEffort } from "@rakazo/logging";
 import { HANG_UP_PROMPT } from "../bots/hidden-turns.prompt.js";
 import { assertTeachingSendAllowed } from "../bots/taught-skills.js";
-import { closeLiveForCall, liveTranscriptSink, openLiveForCall } from "../calls/live-session.js";
+import { closeLiveForCall, openLiveForCall } from "../calls/live-session.js";
 import {
   createRoutineTestRun,
   routineTestRunNonce,
@@ -518,16 +518,6 @@ export function threadsRoutes(ctx: RouterContext) {
             botId: participant.botId,
             threadId: target.threadId,
             runTools: deps.runTools,
-            sink: liveTranscriptSink(
-              deps,
-              {
-                spaceId: context.actor.spaceId,
-                threadId: target.threadId,
-                botId: participant.botId,
-                userId: context.actor.userId,
-              },
-              callId,
-            ),
             meeting:
               participants.length > 1
                 ? {
@@ -564,16 +554,6 @@ export function threadsRoutes(ctx: RouterContext) {
           botId: target.botId,
           threadId: target.threadId,
           runTools: deps.runTools,
-          sink: liveTranscriptSink(
-            deps,
-            {
-              spaceId: context.actor.spaceId,
-              threadId: target.threadId,
-              botId: target.botId,
-              userId: context.actor.userId,
-            },
-            input.callId,
-          ),
         });
         return { opening: answered.opening, reason: answered.reason, live: started.ok };
       }),

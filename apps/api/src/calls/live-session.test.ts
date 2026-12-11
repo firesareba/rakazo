@@ -8,7 +8,6 @@ import {
   callerOwnsCall,
   closeLiveForCall,
   liveSessionFor,
-  liveTranscriptSink,
   openLiveForCall,
   runLiveTurn,
 } from "./live-session.js";
@@ -259,14 +258,12 @@ describe("attachLivePipe", () => {
     expect(liveSessionFor("call-5")).toBeUndefined();
   });
 
-  it("fans audio and transcript echoes to every pipe and persists the transcript", async () => {
+  it("fans audio and transcript echoes to every pipe", async () => {
     const driver = scriptedSession();
     liveProvider(vi.fn().mockResolvedValue(driver.session));
-    const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
     await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
       botId: "bot-a",
       callId: "call-6",
-      sink,
     });
     const heard: Array<{ kind: string; text?: string }> = [];
     const first = attachLivePipe("call-6", "bot-a", (frame) => heard.push(frame));
@@ -276,48 +273,13 @@ describe("attachLivePipe", () => {
     await vi.waitFor(() => expect(heard.length).toBe(4));
     expect(heard[0]).toMatchObject({ kind: "audio" });
     expect(heard[2]).toEqual({ kind: "inputTranscript", text: "hello" });
-    // Fragments are held until the turn completes, then persisted as one message.
-    expect(sink.persistUserTurn).not.toHaveBeenCalled();
-    driver.emit({ kind: "turnComplete" });
-    await vi.waitFor(() => expect(sink.persistUserTurn).toHaveBeenCalledWith("hello"));
     // A detach stops that pipe's delivery, and the other keeps going.
     second?.detached();
     heard.length = 0;
     driver.emit({ kind: "outputTranscript", text: "hi" });
     await vi.waitFor(() => expect(heard.length).toBe(1));
     driver.emit({ kind: "turnComplete" });
-    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("hi"));
     void first;
-  });
-
-  it("persists one message per turn, not one per transcript fragment", async () => {
-    const driver = scriptedSession();
-    liveProvider(vi.fn().mockResolvedValue(driver.session));
-    const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
-    await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
-      botId: "bot-a",
-      callId: "call-agg",
-      sink,
-    });
-
-    driver.emit({ kind: "inputTranscript", text: "What ships " });
-    driver.emit({ kind: "inputTranscript", text: "Friday?" });
-    driver.emit({ kind: "outputTranscript", text: "The bridge " });
-    driver.emit({ kind: "outputTranscript", text: "ships Friday." });
-    expect(sink.persistUserTurn).not.toHaveBeenCalled();
-    expect(sink.persistModelTurn).not.toHaveBeenCalled();
-
-    driver.emit({ kind: "turnComplete" });
-    await vi.waitFor(() => expect(sink.persistUserTurn).toHaveBeenCalledTimes(1));
-    expect(sink.persistUserTurn).toHaveBeenCalledWith("What ships Friday?");
-    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledTimes(1));
-    expect(sink.persistModelTurn).toHaveBeenCalledWith("The bridge ships Friday.");
-
-    // A turn the caller cuts short is still persisted, as the words that were spoken.
-    driver.emit({ kind: "outputTranscript", text: "And also" });
-    driver.emit({ kind: "interrupted" });
-    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("And also"));
-    expect(sink.persistModelTurn).toHaveBeenCalledTimes(2);
   });
 
   it("reopens after provider closing without replacing the call's pipes or transcript state", async () => {
@@ -328,18 +290,15 @@ describe("attachLivePipe", () => {
       .mockResolvedValueOnce(first.session)
       .mockResolvedValueOnce(second.session);
     liveProvider(openLive);
-    const sink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
     await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
       botId: "bot-a",
       callId: "call-reopen",
-      sink,
     });
     const frames: Array<{ kind: string }> = [];
     attachLivePipe("call-reopen", "bot-a", (frame) => frames.push(frame));
 
     first.emit({ kind: "outputTranscript", text: "before the cap" });
     first.emit({ kind: "turnComplete" });
-    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("before the cap"));
     first.emit({ kind: "closing" });
     first.emit({ kind: "closed", reason: "session cap" });
     await vi.waitFor(() => expect(openLive).toHaveBeenCalledTimes(2));
@@ -347,7 +306,6 @@ describe("attachLivePipe", () => {
 
     second.emit({ kind: "outputTranscript", text: "after the cap" });
     second.emit({ kind: "turnComplete" });
-    await vi.waitFor(() => expect(sink.persistModelTurn).toHaveBeenCalledWith("after the cap"));
     expect(frames.map((frame) => frame.kind)).not.toContain("closed");
     expect(frames.map((frame) => frame.kind)).toContain("closing");
     closeLiveForCall("call-reopen");
@@ -378,8 +336,6 @@ describe("attachLivePipe", () => {
     const forge = scriptedSession();
     const sage = scriptedSession();
     liveProvider(vi.fn().mockResolvedValueOnce(forge.session).mockResolvedValueOnce(sage.session));
-    const forgeSink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
-    const sageSink = { persistUserTurn: vi.fn(), persistModelTurn: vi.fn() };
     const forgeParticipant = {
       botId: "bot-forge",
       name: "Forge",
@@ -395,7 +351,6 @@ describe("attachLivePipe", () => {
     await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
       botId: "bot-forge",
       callId: "call-group",
-      sink: forgeSink,
       meeting: {
         self: forgeParticipant,
         groupName: "Engineering",
@@ -405,7 +360,6 @@ describe("attachLivePipe", () => {
     await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
       botId: "bot-sage",
       callId: "call-group",
-      sink: sageSink,
       meeting: {
         self: sageParticipant,
         groupName: "Engineering",
@@ -419,18 +373,12 @@ describe("attachLivePipe", () => {
       expect(sage.session.texts).toContain("[Forge, Head of engineering]: The bridge is ready."),
     );
 
-    // Both sessions hear the caller; the words are persisted and forwarded once, when
+    // Both sessions hear the caller; the words are told to the room once, when
     // the claiming session's turn completes.
     forge.emit({ kind: "inputTranscript", text: "What ships Friday?" });
     sage.emit({ kind: "inputTranscript", text: "What ships Friday?" });
     forge.emit({ kind: "turnComplete" });
-    await vi.waitFor(() =>
-      expect(
-        forgeSink.persistUserTurn.mock.calls.length + sageSink.persistUserTurn.mock.calls.length,
-      ).toBe(1),
-    );
     await vi.waitFor(() => expect(sage.session.texts).toContain("[Caller]: What ships Friday?"));
-    expect(sageSink.persistUserTurn).not.toHaveBeenCalled();
     expect(
       sage.session.texts.filter((text) => text === "[Caller]: What ships Friday?"),
     ).toHaveLength(1);
@@ -540,56 +488,6 @@ describe("closeLiveForCall", () => {
     });
     expect(started).toEqual({ ok: true, provider: "gemini-live", voiceId: "voice-1" });
     expect(liveSessionFor("call-7")).toBe(fresh);
-  });
-});
-
-describe("liveTranscriptSink", () => {
-  it("writes each turn as a thread message with a stable nonce", async () => {
-    const notify = vi.fn().mockResolvedValue(undefined);
-    const created: Array<Record<string, unknown>> = [];
-    const sink = liveTranscriptSink(
-      {
-        prisma: {
-          $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
-            work({
-              $queryRaw: vi.fn().mockResolvedValue([{ bypass: null, key: null, login: "test" }]),
-              $executeRaw: vi.fn().mockResolvedValue(1),
-              thread: {
-                update: vi
-                  .fn()
-                  .mockResolvedValue({ nextMessageSeq: 7, nextEventSeq: 7, spaceId: "space-1" }),
-              },
-              message: {
-                create: vi.fn(async (args: { data: Record<string, unknown> }) => {
-                  created.push(args.data);
-                  return { id: "message-1" };
-                }),
-              },
-              event: {
-                create: vi.fn(async () => ({ id: "event-1", seq: 9 })),
-              },
-            }),
-        },
-        events: { notify },
-      } as never,
-      { spaceId: "space-1", threadId: "thread-1", botId: "bot-1", userId: "user-1" },
-      "call-8",
-    );
-    await sink.persistUserTurn("first words");
-    await sink.persistModelTurn("first reply");
-    expect(created[0]).toMatchObject({
-      role: "user",
-      authorUserId: "user-1",
-      clientNonce: "call:call-8:live-user:1",
-      blocks: [{ kind: "text", text: "first words" }],
-    });
-    expect(created[1]).toMatchObject({
-      role: "bot",
-      botId: "bot-1",
-      clientNonce: "call:call-8:bot-1:live-model:2",
-      blocks: [{ kind: "text", text: "first reply" }],
-    });
-    expect(notify).toHaveBeenCalledTimes(2);
   });
 });
 

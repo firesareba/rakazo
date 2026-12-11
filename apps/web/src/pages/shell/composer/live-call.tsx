@@ -8,6 +8,7 @@ import {
   LiveAudioPlayer,
   liveCallWithAudio,
   openMicrophone,
+  SpeechEndDetector,
 } from "../../../lib/calls/live-audio";
 
 /**
@@ -79,10 +80,15 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
     );
     callRef.current = call;
     const bargeIn = new BargeInDetector();
+    const speechEnd = new SpeechEndDetector();
     void openMicrophone((pcm) => {
       if (mutedRef.current) return;
       call.sendAudio(pcm);
       if (bargeIn.feed(pcm, player.isPlaying())) call.interrupt();
+      // Hybrid end-of-turn: sustained quiet after speech finalizes the turn at once
+      // instead of waiting out the session's own silence window. Not fed while the bot
+      // sounds, so its own echo never registers as the caller speaking.
+      if (!player.isPlaying() && speechEnd.feed(pcm)) call.endTurn();
     })
       .then((mic) => {
         if (disposed) mic.close();

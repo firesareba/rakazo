@@ -3,7 +3,13 @@
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BargeInDetector, LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "./live-audio";
+import {
+  BargeInDetector,
+  LiveAudioPlayer,
+  liveCallWithAudio,
+  openMicrophone,
+  SpeechEndDetector,
+} from "./live-audio";
 
 class FakeAudioContext {
   static current: FakeAudioContext | undefined;
@@ -201,6 +207,35 @@ describe("BargeInDetector", () => {
     expect(detector.feed(loud, false)).toBe(false);
     for (let i = 0; i < 7; i++) expect(detector.feed(loud, true)).toBe(false);
     expect(detector.feed(loud, true)).toBe(true);
+  });
+});
+
+describe("SpeechEndDetector", () => {
+  const frame = (amplitude: number) => new Uint8Array(new Int16Array(256).fill(amplitude).buffer);
+  const loud = frame(12000);
+  const quiet = frame(100);
+
+  it("fires once sustained quiet follows speech, and re-arms on new speech", () => {
+    const detector = new SpeechEndDetector();
+    expect(detector.feed(quiet)).toBe(false);
+    expect(detector.feed(loud)).toBe(false);
+    for (let i = 0; i < 31; i++) expect(detector.feed(quiet)).toBe(false);
+    // 32 quiet frames at 16 ms each is 512 ms of silence.
+    expect(detector.feed(quiet)).toBe(true);
+    expect(detector.feed(quiet)).toBe(false);
+
+    expect(detector.feed(loud)).toBe(false);
+    for (let i = 0; i < 31; i++) expect(detector.feed(quiet)).toBe(false);
+    expect(detector.feed(quiet)).toBe(true);
+  });
+
+  it("does not fire on a mid-sentence pause under the silence threshold", () => {
+    const detector = new SpeechEndDetector();
+    expect(detector.feed(loud)).toBe(false);
+    for (let i = 0; i < 20; i++) expect(detector.feed(quiet)).toBe(false);
+    expect(detector.feed(loud)).toBe(false);
+    for (let i = 0; i < 31; i++) expect(detector.feed(quiet)).toBe(false);
+    expect(detector.feed(quiet)).toBe(true);
   });
 });
 

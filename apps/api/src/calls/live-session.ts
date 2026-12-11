@@ -4,12 +4,7 @@ import { NoVoiceConfigured } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { callRequestClientNonce } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import {
-  appendEventInTransaction,
-  createThreadMessageInTransaction,
-  isUniqueViolation,
-  storedMessageBlocks,
-} from "@rakazo/db";
+import { storedMessageBlocks } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { MeetingContext } from "./live-meeting.prompt.js";
 import { liveMeetingInstruction } from "./live-meeting.prompt.js";
@@ -27,68 +22,9 @@ export interface LiveCallDeps extends VoiceDeps {
  * One live voice session per call, owned by the server. The session is opened when a call is
  * answered and closed when it ends, so it outlives any single client: the microphone pipe may
  * move between the phone app, the desktop app and the browser, or none may be attached for a
- * moment. Transcripts persist into the thread as they arrive, so the conversation exists no
- * matter which surface was talking.
+ * moment. A call is not a chat message: its words are heard live by whoever is attached
+ * and told to the other participants, but nothing from it is written into the thread.
  */
-
-/** A sink the call sends its transcript turns to, keyed by call. */
-export interface LiveTranscriptSink {
-  persistUserTurn(text: string): Promise<void>;
-  persistModelTurn(text: string): Promise<void>;
-}
-
-/**
- * Persists live transcript turns into the call's thread as ordinary messages, so every
- * surface sees the spoken conversation even after the call ends. The per-turn nonce is the
- * idempotency key, so a provider that repeats a final transcript cannot double-post it.
- */
-export function liveTranscriptSink(
-  deps: {
-    prisma: Pick<PrismaClient, "$transaction">;
-    events: { notify(threadId: string, seq: number): Promise<void> };
-  },
-  target: { spaceId: string; threadId: string; botId: string; userId: string },
-  callId: string,
-): LiveTranscriptSink {
-  let turn = 0;
-  const write = async (role: "user" | "model", text: string) => {
-    turn += 1;
-    // The caller's words are one message however many sessions heard them; each bot's own
-    // words are its own, so a group call never loses the second bot's first reply here.
-    const clientNonce =
-      role === "user"
-        ? `call:${callId}:live-user:${turn}`
-        : `call:${callId}:${target.botId}:live-model:${turn}`;
-    try {
-      const seq = await deps.prisma.$transaction(async (tx) => {
-        const message = await createThreadMessageInTransaction(tx, {
-          threadId: target.threadId,
-          role: role === "user" ? "user" : "bot",
-          authorUserId: role === "user" ? target.userId : undefined,
-          botId: role === "user" ? undefined : target.botId,
-          blocks: [{ kind: "text", text }],
-          clientNonce,
-        });
-        const event = await appendEventInTransaction(tx, {
-          spaceId: target.spaceId,
-          threadId: target.threadId,
-          botId: target.botId,
-          type: "thread.message.created",
-          payload: { messageId: message.id, role, blocks: [{ kind: "text", text }] },
-        });
-        return event.seq;
-      });
-      await deps.events.notify(target.threadId, seq);
-    } catch (error) {
-      // The nonce already exists: the provider re-sent a turn we have.
-      if (!isUniqueViolation(error)) throw error;
-    }
-  };
-  return {
-    persistUserTurn: (text) => write("user", text),
-    persistModelTurn: (text) => write("model", text),
-  };
-}
 
 /** What an attached pipe receives: spoken audio, transcript echoes, and session end. */
 export type LivePipeFrame =
@@ -108,7 +44,6 @@ interface LiveCallSession {
   closed: boolean;
   /** Pipes currently attached, in attach order. */
   pipes: Set<(frame: LivePipeFrame) => void>;
-  sink?: LiveTranscriptSink;
   /** Transcript fragments of the turn in progress, held until the turn completes so the
    * thread gets one message per turn rather than one per fragment. */
   pendingUserText: string;
@@ -176,7 +111,6 @@ export async function openLiveForCall(
     callId: string;
     botId?: string;
     voiceId?: string;
-    sink?: LiveTranscriptSink;
     /** The call's thread, so the tools the session calls write into the right conversation. */
     threadId?: string;
     /** The tool runtime, when this deployment can run a call's tools. */
@@ -209,7 +143,6 @@ async function openLiveSession(
     callId: string;
     botId?: string;
     voiceId?: string;
-    sink?: LiveTranscriptSink;
     threadId?: string;
     runTools?: LiveToolRuntime;
     meeting?: MeetingContext;
@@ -260,7 +193,6 @@ async function openLiveSession(
     voiceId: target.voiceId,
     closed: false,
     pipes: new Set(),
-    sink: input.sink,
     pendingUserText: "",
     pendingModelText: "",
     controller,
@@ -421,8 +353,8 @@ export function closeLiveForCall(callId: string): void {
 function closeLiveSession(entry: LiveCallSession, reason?: string): void {
   if (entry.closed) return;
   entry.closed = true;
-  // A hang-up mid-turn still leaves the caller's last words in the thread.
-  void bestEffort("persisting the final live transcript", flushLiveTurnText(entry, "both"));
+  // A hang-up mid-turn still tells the room the caller's last words.
+  flushLiveTurnText(entry, "both");
   sessions.delete(sessionKey(entry.callId, entry.botId));
   for (const pipe of [...entry.pipes]) pipe({ kind: "closed", reason });
   entry.controller.abort();
@@ -579,8 +511,9 @@ export async function runLiveTurn(
 }
 
 /**
- * The single consumer of the session's events: persists the transcript turns and fans spoken
- * audio to the attached pipes. One pump per session, so the provider never sees two readers.
+ * The single consumer of the session's events: fans spoken audio and transcript echoes to
+ * the attached pipes, and tells groups each finished turn. One pump per session, so the
+ * provider never sees two readers.
  */
 /** The other sessions on this call: everyone a finished turn has to be told to. */
 function otherSessions(entry: LiveCallSession): LiveCallSession[] {
@@ -592,7 +525,7 @@ function otherSessions(entry: LiveCallSession): LiveCallSession[] {
 /**
  * The caller's words as the last session heard them. Every session hears the same
  * microphone, so the same sentence arrives once per participant: the first to transcribe
- * it owns persisting and forwarding it, and the rest stay quiet about it.
+ * it owns telling the room, and the rest stay quiet about it.
  */
 const callerTurnsHeard = new Map<string, { botId: string; at: number }>();
 
@@ -613,30 +546,19 @@ function claimCallerTurn(entry: LiveCallSession, text: string): boolean {
 }
 
 /**
- * Persists the fragments buffered for the turn in progress as one message per side, and
- * tells the other sessions the finished lines. A turn's fragments arrive every few hundred
- * milliseconds; persisted one by one they bury the thread under partial sentences.
+ * Tells the other sessions the finished lines buffered for the turn in progress. A call is
+ * not a chat message: nothing from it is persisted into the thread, so fragments are held
+ * only until the turn completes, then spoken to the room as whole lines.
  */
-async function flushLiveTurnText(
-  entry: LiveCallSession,
-  side: "user" | "model" | "both",
-): Promise<void> {
+function flushLiveTurnText(entry: LiveCallSession, side: "user" | "model" | "both"): void {
   const userText = side !== "model" ? entry.pendingUserText : "";
   if (side !== "model") entry.pendingUserText = "";
   const modelText = side !== "user" ? entry.pendingModelText : "";
   if (side !== "user") entry.pendingModelText = "";
   if (userText.trim()) {
-    await bestEffort(
-      "persisting the live transcript",
-      entry.sink?.persistUserTurn(userText.trim()),
-    );
     tellOtherSessions(entry, `[Caller]: ${userText.trim()}`);
   }
   if (modelText.trim()) {
-    await bestEffort(
-      "persisting the live transcript",
-      entry.sink?.persistModelTurn(modelText.trim()),
-    );
     const role = entry.callRole ? `, ${entry.callRole}` : "";
     tellOtherSessions(entry, `[${entry.botName}${role}]: ${modelText.trim()}`);
   }
@@ -664,8 +586,7 @@ async function pump(entry: LiveCallSession): Promise<void> {
         case "inputTranscript": {
           for (const pipe of [...entry.pipes]) pipe({ kind: "inputTranscript", text: event.text });
           // One participant owns the caller's words; the others have only heard the same mic.
-          // Fragments are buffered, not persisted yet: the turn's one message is written
-          // when the turn completes.
+          // Fragments are buffered until the turn completes, then told to the room whole.
           if (claimCallerTurn(entry, event.text)) {
             entry.pendingUserText += event.text;
           }
