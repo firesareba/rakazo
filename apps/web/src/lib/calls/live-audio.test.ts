@@ -167,7 +167,7 @@ describe("BargeInDetector", () => {
 
   it("fires once the caller has been loud over the reply for long enough", () => {
     const detector = new BargeInDetector();
-    for (let i = 0; i < 6; i++) expect(detector.feed(loud, true)).toBe(false);
+    for (let i = 0; i < 7; i++) expect(detector.feed(loud, true)).toBe(false);
     expect(detector.feed(loud, true)).toBe(true);
     // Not again for the same utterance.
     expect(detector.feed(loud, true)).toBe(false);
@@ -183,9 +183,9 @@ describe("BargeInDetector", () => {
 
   it("re-arms once playback stops", () => {
     const detector = new BargeInDetector();
-    for (let i = 0; i < 7; i++) detector.feed(loud, true);
+    for (let i = 0; i < 8; i++) detector.feed(loud, true);
     expect(detector.feed(loud, false)).toBe(false);
-    for (let i = 0; i < 6; i++) expect(detector.feed(loud, true)).toBe(false);
+    for (let i = 0; i < 7; i++) expect(detector.feed(loud, true)).toBe(false);
     expect(detector.feed(loud, true)).toBe(true);
   });
 });

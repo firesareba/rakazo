@@ -244,8 +244,8 @@ export class BargeInDetector {
   private fired = false;
 
   constructor(
-    private readonly threshold = 0.1,
-    private readonly sustainedMs = 100,
+    private readonly threshold = 0.03,
+    private readonly sustainedMs = 120,
   ) {}
 
   feed(pcm: Uint8Array, botPlaying: boolean): boolean {

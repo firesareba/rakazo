@@ -45,6 +45,9 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
       {
         onReady: (provider) => setDetail(provider),
         onTranscript: (entry) => {
+          // The caller's own words arriving while the bot is sounding is a barge-in,
+          // whether or not any level detector noticed first.
+          if (entry.side === "user" && player.isPlaying()) callRef.current?.interrupt();
           setTranscript((entries) => {
             const last = entries[entries.length - 1];
             if (!turnEnded && last?.side === entry.side) {
