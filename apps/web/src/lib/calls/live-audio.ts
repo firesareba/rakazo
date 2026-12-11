@@ -148,108 +148,199 @@ function handleFrame(
   }
 }
 
-/** Audio gathered before one decode: 120 ms at the provider's rate. Decoding every small
- * chunk through a serial chain falls behind realtime and delays playback by seconds. */
-const PLAYBACK_BATCH_BYTES = 5760;
+/** Playback worklet: a plain FIFO of Float32 chunks, pulled by the audio graph. */
+const PLAYBACK_WORKLET = `
+class RakazoPcmPlayer extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.offset = 0;
+    this.port.onmessage = (event) => {
+      if (event.data === "interrupt") {
+        this.queue = [];
+        this.offset = 0;
+      } else if (event.data instanceof Float32Array) {
+        this.queue.push(event.data);
+      }
+    };
+  }
+  process(inputs, outputs) {
+    const channel = outputs[0][0];
+    let index = 0;
+    while (index < channel.length && this.queue.length > 0) {
+      const current = this.queue[0];
+      const count = Math.min(channel.length - index, current.length - this.offset);
+      for (let i = 0; i < count; i++) channel[index + i] = current[this.offset + i];
+      index += count;
+      this.offset += count;
+      if (this.offset >= current.length) {
+        this.queue.shift();
+        this.offset = 0;
+      }
+    }
+    for (; index < channel.length; index++) channel[index] = 0;
+    return true;
+  }
+}
+registerProcessor("rakazo-pcm-player", RakazoPcmPlayer);
+`;
 
-/** Plays back the provider's audio chunks without gaps, and stops on a moment's notice. */
+interface PlaybackNode {
+  post(samples: Float32Array): void;
+  interrupt(): void;
+  disconnect(): void;
+}
+
+/**
+ * Plays the provider's PCM straight into per-bot playback queues, the way Live API
+ * examples do: no decoding step serializes the chunks, so audio cannot fall seconds
+ * behind the transcript it arrives with. One timeline per bot, so group participants
+ * overlap without queuing behind each other.
+ */
 export class LiveAudioPlayer {
   private context?: AudioContext;
-  /** One playback timeline per bot, so participants can overlap without queuing behind each other. */
-  private nextStarts = new Map<string, number>();
-  private pending = new Map<string, Promise<void>>();
-  /** Chunks received but not yet at a full batch to decode, per bot. */
-  private batch = new Map<string, { chunks: Uint8Array[]; bytes: number }>();
-  private sources = new Map<string, Set<AudioBufferSourceNode>>();
-  private generations = new Map<string, number>();
+  private master?: GainNode;
+  private nodes = new Map<string, PlaybackNode>();
+  /** Chunks received before their bot's node exists, in arrival order. */
+  private pending = new Map<string, Float32Array[]>();
+  /** Context-clock time the queued audio for a bot runs until. */
+  private queuedUntil = new Map<string, number>();
+  private initialized?: Promise<void>;
+  private workletReady = false;
   private closed = false;
 
   private audioContext(): AudioContext {
     this.context ??= new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
+    if (this.context.state === "suspended") void this.context.resume();
     return this.context;
   }
 
   push(pcm: Uint8Array, botId = ""): void {
-    if (this.closed) return;
-    const generation = this.generations.get(botId) ?? 0;
-    const pending = this.batch.get(botId) ?? { chunks: [], bytes: 0 };
-    pending.chunks.push(pcm);
-    pending.bytes += pcm.byteLength;
-    this.batch.set(botId, pending);
-    if (pending.bytes < PLAYBACK_BATCH_BYTES) return;
-    this.batch.delete(botId);
-    const merged = new Uint8Array(pending.bytes);
-    let offset = 0;
-    for (const chunk of pending.chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    const previous = this.pending.get(botId) ?? Promise.resolve();
-    const next = bestEffort(
-      "decode live call audio",
-      previous.then(() => this.play(merged, botId, generation)),
-    );
-    this.pending.set(botId, next);
-  }
-
-  private async play(pcm: Uint8Array, botId: string, generation: number): Promise<void> {
+    if (this.closed || !pcm.byteLength) return;
     const context = this.audioContext();
-    const wav = pcmToWavBytes(pcm);
-    const buffer = await context.decodeAudioData(wav.buffer as ArrayBuffer);
-    if (this.closed || (this.generations.get(botId) ?? 0) !== generation) return;
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(context.destination);
-    const at = Math.max(context.currentTime, this.nextStarts.get(botId) ?? 0);
-    const sources = this.sources.get(botId) ?? new Set<AudioBufferSourceNode>();
-    sources.add(source);
-    this.sources.set(botId, sources);
-    source.onended = () => {
-      sources.delete(source);
-      if (!sources.size) this.sources.delete(botId);
-    };
-    source.start(at);
-    this.nextStarts.set(botId, at + buffer.duration);
+    const samples = new Float32Array(Math.floor(pcm.byteLength / 2));
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = view.getInt16(i * 2, true) / 32768;
+    }
+    const until =
+      Math.max(context.currentTime, this.queuedUntil.get(botId) ?? 0) +
+      samples.length / LIVE_OUTPUT_SAMPLE_RATE;
+    this.queuedUntil.set(botId, until);
+    const node = this.nodes.get(botId);
+    if (node) {
+      node.post(samples);
+      return;
+    }
+    const pending = this.pending.get(botId) ?? [];
+    pending.push(samples);
+    this.pending.set(botId, pending);
+    void this.init().then(() => {
+      if (!this.closed && !this.nodes.has(botId) && this.pending.has(botId)) {
+        this.createNode(botId);
+      }
+    });
   }
 
-  /** Whether bot audio is sounding or already scheduled to sound. */
+  private init(): Promise<void> {
+    this.initialized ??= (async () => {
+      const context = this.audioContext();
+      this.master = context.createGain();
+      this.master.connect(context.destination);
+      const url = URL.createObjectURL(new Blob([PLAYBACK_WORKLET], { type: "text/javascript" }));
+      try {
+        await context.audioWorklet.addModule(url);
+        this.workletReady = true;
+      } catch {
+        this.workletReady = false;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      for (const botId of [...this.pending.keys()]) this.createNode(botId);
+    })();
+    return this.initialized;
+  }
+
+  private createNode(botId: string): PlaybackNode {
+    const context = this.audioContext();
+    let node: PlaybackNode;
+    if (this.workletReady) {
+      const worklet = new AudioWorkletNode(context, "rakazo-pcm-player");
+      worklet.connect(this.master!);
+      node = {
+        post: (samples) => worklet.port.postMessage(samples, [samples.buffer]),
+        interrupt: () => worklet.port.postMessage("interrupt"),
+        disconnect: () => worklet.disconnect(),
+      };
+    } else {
+      const queue: Float32Array[] = [];
+      let offset = 0;
+      const processor = context.createScriptProcessor(4096, 0, 1);
+      processor.onaudioprocess = (event) => {
+        const channel = event.outputBuffer.getChannelData(0);
+        let index = 0;
+        while (index < channel.length && queue.length > 0) {
+          const current = queue[0]!;
+          const count = Math.min(channel.length - index, current.length - offset);
+          channel.set(current.subarray(offset, offset + count), index);
+          index += count;
+          offset += count;
+          if (offset >= current.length) {
+            queue.shift();
+            offset = 0;
+          }
+        }
+        for (; index < channel.length; index += 1) channel[index] = 0;
+      };
+      processor.connect(this.master!);
+      node = {
+        post: (samples) => queue.push(samples),
+        interrupt: () => {
+          queue.length = 0;
+          offset = 0;
+        },
+        disconnect: () => {
+          processor.onaudioprocess = null;
+          processor.disconnect();
+        },
+      };
+    }
+    this.nodes.set(botId, node);
+    for (const samples of this.pending.get(botId) ?? []) node.post(samples);
+    this.pending.delete(botId);
+    return node;
+  }
+
+  /** Whether bot audio is sounding or already queued to sound. */
   isPlaying(): boolean {
-    if (this.sources.size) return true;
     if (!this.context) return false;
     const now = this.context.currentTime;
-    for (const next of this.nextStarts.values()) {
-      if (next > now) return true;
+    for (const until of this.queuedUntil.values()) {
+      if (until > now) return true;
     }
     return false;
   }
 
-  /** Stops current and queued audio; late decodes cannot start again after an interruption. */
+  /** Stops current and queued audio on a moment's notice. */
   flush(botId?: string): void {
     const stop = (id: string) => {
-      this.nextStarts.delete(id);
-      this.batch.delete(id);
-      this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
-      for (const source of this.sources.get(id) ?? []) source.stop();
-      this.sources.delete(id);
+      this.pending.delete(id);
+      this.queuedUntil.delete(id);
+      this.nodes.get(id)?.interrupt();
     };
     if (botId === undefined) {
-      for (const id of new Set([
-        ...this.nextStarts.keys(),
-        ...this.sources.keys(),
-        ...this.pending.keys(),
-        ...this.batch.keys(),
-      ]))
-        stop(id);
-      this.pending.clear();
+      for (const id of new Set([...this.pending.keys(), ...this.nodes.keys()])) stop(id);
       return;
     }
     stop(botId);
-    this.pending.delete(botId);
   }
 
   close(): void {
     this.closed = true;
     this.flush();
+    for (const node of this.nodes.values()) node.disconnect();
+    this.nodes.clear();
+    this.master?.disconnect();
     void this.context?.close();
   }
 }
@@ -300,31 +391,6 @@ function pcmFromBase64(encoded: string): Uint8Array {
   return bytes;
 }
 
-/** Raw 16-bit PCM as a playable WAV buffer, since decodeAudioData needs a container. */
-function pcmToWavBytes(pcm: Uint8Array): Uint8Array {
-  const header = 44;
-  const wav = new Uint8Array(header + pcm.byteLength);
-  const view = new DataView(wav.buffer);
-  const ascii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i += 1) wav[offset + i] = text.charCodeAt(i);
-  };
-  ascii(0, "RIFF");
-  view.setUint32(4, 36 + pcm.byteLength, true);
-  ascii(8, "WAVE");
-  ascii(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, LIVE_OUTPUT_SAMPLE_RATE, true);
-  view.setUint32(28, LIVE_OUTPUT_SAMPLE_RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  ascii(36, "data");
-  view.setUint32(40, pcm.byteLength, true);
-  wav.set(pcm, header);
-  return wav;
-}
-
 /** Float32 samples as mono PCM16, clamped the same way the capture worklet clamps them. */
 function pcm16FromFloat32(float: Float32Array): Uint8Array {
   const int16 = new Int16Array(float.length);
@@ -351,9 +417,24 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
     new Blob(
       [
         `class CaptureProcessor extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            // 512 samples = 32 ms at 16 kHz: the chunk size the Live API examples use,
+            // instead of one websocket message per 8 ms render quantum.
+            this.buffer = new Float32Array(512);
+            this.index = 0;
+          }
           process(inputs) {
             const channel = inputs[0]?.[0];
-            if (channel) this.port.postMessage(toInt16(channel));
+            if (channel) {
+              for (let i = 0; i < channel.length; i++) {
+                this.buffer[this.index++] = channel[i];
+                if (this.index >= this.buffer.length) {
+                  this.port.postMessage(toInt16(this.buffer));
+                  this.index = 0;
+                }
+              }
+            }
             return true;
           }
           toInt16(float) {
@@ -392,7 +473,10 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
       // still has ScriptProcessor: capture there rather than failing the call.
       const processor = context.createScriptProcessor(4096, 1, 1);
       processor.onaudioprocess = (event) => {
-        onFrame(pcm16FromFloat32(event.inputBuffer.getChannelData(0)));
+        const channel = event.inputBuffer.getChannelData(0);
+        for (let offset = 0; offset < channel.length; offset += 512) {
+          onFrame(pcm16FromFloat32(channel.subarray(offset, offset + 512)));
+        }
       };
       source.connect(processor);
       // A processor only runs while connected to the destination; it outputs silence.

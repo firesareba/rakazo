@@ -7,7 +7,11 @@ import { BargeInDetector, LiveAudioPlayer, liveCallWithAudio, openMicrophone } f
 
 class FakeAudioContext {
   static current: FakeAudioContext | undefined;
+  /** When set, worklet module loads fail the way a blocking CSP makes them fail. */
+  static workletFails = false;
   currentTime = 10;
+  state = "running";
+  resume = vi.fn(async () => {});
   destination = {};
   sources: Array<{
     buffer: unknown;
@@ -46,9 +50,13 @@ class FakeAudioContext {
 
   audioWorklet = {
     addModule: vi.fn(async () => {
-      throw new Error("Blocked by CSP");
+      if (FakeAudioContext.workletFails) throw new Error("Blocked by CSP");
     }),
   };
+
+  createGain() {
+    return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+  }
 
   processor = {
     onaudioprocess: null as
@@ -69,78 +77,63 @@ class FakeAudioContext {
 
 afterEach(() => {
   FakeAudioContext.current = undefined;
+  FakeAudioContext.workletFails = false;
   vi.restoreAllMocks();
 });
 
+class FakeWorkletNode {
+  static instances: FakeWorkletNode[] = [];
+  port = { postMessage: vi.fn() };
+  connect = vi.fn();
+  disconnect = vi.fn();
+  constructor() {
+    FakeWorkletNode.instances.push(this);
+  }
+}
+
 describe("LiveAudioPlayer", () => {
-  /** One full playback batch (over the 120 ms decode threshold). */
-  const batch = () => new Uint8Array(6000);
+  /** PCM16 bytes whose samples are [0, 0.5, -1, ~1] in float terms. */
+  const pcm = new Uint8Array(new Int16Array([0, 16384, -32768, 32767]).buffer);
 
-  it("stops current and queued sources on interruption", async () => {
+  beforeEach(() => {
+    FakeWorkletNode.instances = [];
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+  });
+
+  it("posts PCM to the playback worklet as float samples for its bot", async () => {
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const player = new LiveAudioPlayer();
-    player.push(batch());
-    await flush();
-    const context = FakeAudioContext.current!;
-    context.decodes[0]!.resolve({ duration: 0.1 });
-    await flush();
-    expect(context.sources).toHaveLength(1);
+    player.push(pcm, "bot-a");
+    await vi.waitFor(() => expect(FakeWorkletNode.instances).toHaveLength(1));
+
+    const sent = FakeWorkletNode.instances[0]!.port.postMessage.mock.calls[0]?.[0] as Float32Array;
+    expect(sent).toBeInstanceOf(Float32Array);
+    expect(Array.from(sent)).toEqual([0, 0.5, -1, expect.closeTo(1)]);
+  });
+
+  it("keeps one queue per bot and interrupts only the flushed one", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    const player = new LiveAudioPlayer();
+    player.push(pcm, "bot-a");
+    player.push(pcm, "bot-b");
+    await vi.waitFor(() => expect(FakeWorkletNode.instances).toHaveLength(2));
+
+    player.flush("bot-a");
+    expect(FakeWorkletNode.instances[0]!.port.postMessage).toHaveBeenCalledWith("interrupt");
+    expect(FakeWorkletNode.instances[1]!.port.postMessage).not.toHaveBeenCalledWith("interrupt");
+
     player.flush();
-    expect(context.sources[0]?.stop).toHaveBeenCalledOnce();
-
-    player.push(batch());
-    await flush();
-    context.decodes[1]!.resolve({ duration: 0.1 });
-    await flush();
-    expect(context.sources).toHaveLength(2);
-    expect(context.sources[1]?.start).toHaveBeenCalledOnce();
+    expect(FakeWorkletNode.instances[1]!.port.postMessage).toHaveBeenCalledWith("interrupt");
   });
 
-  it("does not start a frame whose decode finishes after a flush", async () => {
+  it("reports playing while audio is queued and stopped after a flush", async () => {
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const player = new LiveAudioPlayer();
-    player.push(batch());
-    await flush();
-    const context = FakeAudioContext.current!;
+    expect(player.isPlaying()).toBe(false);
+    player.push(pcm);
+    expect(player.isPlaying()).toBe(true);
     player.flush();
-    context.decodes[0]!.resolve({ duration: 0.1 });
-    await flush();
-    expect(context.sources).toHaveLength(0);
-  });
-
-  it("plays chunks in their original order for each bot", async () => {
-    vi.stubGlobal("AudioContext", FakeAudioContext);
-    const player = new LiveAudioPlayer();
-    player.push(batch(), "bot-a");
-    player.push(batch(), "bot-a");
-    await flush();
-    const context = FakeAudioContext.current!;
-    expect(context.sources).toHaveLength(0);
-    context.decodes[0]!.resolve({ duration: 0.1 });
-    await flush();
-    context.decodes[1]!.resolve({ duration: 0.1 });
-    await flush();
-    expect(context.sources).toHaveLength(2);
-    expect(context.sources[0]?.start).toHaveBeenCalledWith(10);
-    expect(context.sources[1]?.start).toHaveBeenCalledWith(10.1);
-  });
-
-  it("decodes in batches instead of falling behind on per-chunk decodes", async () => {
-    vi.stubGlobal("AudioContext", FakeAudioContext);
-    const player = new LiveAudioPlayer();
-    for (let i = 0; i < 5; i++) player.push(new Uint8Array(1000));
-    await flush();
-    // Nothing decoded yet: the context is only created by the first decode.
-    expect(FakeAudioContext.current).toBeUndefined();
-
-    player.push(new Uint8Array(1000));
-    await flush();
-    const context = FakeAudioContext.current!;
-    expect(context.decodes).toHaveLength(1);
-    context.decodes[0]!.resolve({ duration: 0.25 });
-    await flush();
-    expect(context.sources).toHaveLength(1);
-    expect(context.sources[0]?.start).toHaveBeenCalledWith(10);
+    expect(player.isPlaying()).toBe(false);
   });
 });
 
@@ -213,6 +206,7 @@ describe("BargeInDetector", () => {
 
 describe("openMicrophone", () => {
   it("falls back to ScriptProcessor when the capture worklet cannot load", async () => {
+    FakeAudioContext.workletFails = true;
     vi.stubGlobal("AudioContext", FakeAudioContext);
     const stop = vi.fn();
     Object.defineProperty(navigator, "mediaDevices", {
