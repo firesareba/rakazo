@@ -18,14 +18,17 @@ import { publishChatTitle } from "./header/chat-header-title";
 import { openInvite, threadHeaderRight } from "./header/thread-header-right";
 
 /**
- * The chat's navigation header: its title (which opens the bot's profile), the invite gift (or
- * group settings), the split-view inbox toggle, and Restore for an archived bot.
+ * The chat's navigation header: its title (which opens the bot's profile), the call button and
+ * the invite gift (or group settings), the split-view inbox toggle, and Restore for an
+ * archived bot.
  */
 export function useThreadHeader({
   botId,
   groupId,
   inGroup,
   readOnly,
+  canCall,
+  startCall,
   displayName,
   titleBot,
   titleName,
@@ -38,6 +41,10 @@ export function useThreadHeader({
   groupId?: string;
   inGroup: boolean;
   readOnly: boolean;
+  /** Whether this chat can be called right now; the header call button shows only then. */
+  canCall: boolean;
+  /** Starts the call, as the desktop header's phone button does. */
+  startCall: () => void;
   displayName?: string;
   /** The chat's bot, or the inbox's copy of it until the chat's roster arrives. */
   titleBot?: ChatTitle["bot"];
@@ -61,6 +68,8 @@ export function useThreadHeader({
 
   const cleared = useRef(onCleared);
   cleared.current = onCleared;
+  const callStarter = useRef(startCall);
+  callStarter.current = startCall;
   useEffect(
     () =>
       onConversationCleared((clearedBotId) => {
@@ -104,6 +113,7 @@ export function useThreadHeader({
         inGroup,
         readOnly,
         color: tokens.foreground,
+        onCall: canCall ? () => callStarter.current() : undefined,
         onGroupSettings: () =>
           router.push({ pathname: "/group-settings", params: { groupId: groupId ?? "" } }),
         onInvite: canInvite && botId ? () => openInvite(router) : undefined,
@@ -116,6 +126,7 @@ export function useThreadHeader({
     readOnly,
     restoring,
     botId,
+    canCall,
     canInvite,
     displayName,
     groupId,

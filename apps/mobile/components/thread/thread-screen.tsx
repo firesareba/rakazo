@@ -347,11 +347,25 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     ),
   });
 
+  const { startVoiceCall, openBotChat } = useThreadVoiceCall({
+    botId,
+    groupId,
+    groupMembers: snap?.members,
+    readOnly,
+    displayName,
+    mentionBots,
+    mentionBotsRef,
+    activeBotId,
+    activeGroupId,
+  });
+
   useThreadHeader({
     botId,
     groupId,
     inGroup,
     readOnly,
+    canCall: Boolean(botId || groupId) && !onCall,
+    startCall: () => void startVoiceCall(),
     displayName,
     titleBot,
     titleName,
@@ -451,18 +465,6 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     members: snap?.members,
     displayName,
     mentionBots,
-  });
-
-  const { startVoiceCall, openBotChat } = useThreadVoiceCall({
-    botId,
-    groupId,
-    groupMembers: snap?.members,
-    readOnly,
-    displayName,
-    mentionBots,
-    mentionBotsRef,
-    activeBotId,
-    activeGroupId,
   });
 
   const { runError, normalizedRunError, runErrorAction, retry, detailsOpen, setDetailsOpen } =
@@ -713,15 +715,12 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
               attachmentIds={attachments.activePendingAttachments.map(
                 (attachment) => attachment.id,
               )}
-              botId={botId}
-              canCall={Boolean(botId || groupId)}
               onCall={onCall}
               sending={attachments.shareImporting}
               styles={styles}
               attachActions={attachments.attachActions}
               attachFrom={attachments.attachFrom}
               send={composer.send}
-              startVoiceCall={startVoiceCall}
               onSlashAction={composer.runSlashAction}
               onEmptied={composer.composerEmptied}
               model={composerModel}

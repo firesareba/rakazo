@@ -93,16 +93,12 @@ type ThreadComposerProps = {
   replyTargetId?: string;
   replyQuotes: ReplyQuoteInput[];
   attachmentIds: string[];
-  botId?: string;
-  /** Whether this chat can be called: its bot one-to-one, or its group as a whole. */
-  canCall?: boolean;
   onCall: boolean;
   sending: boolean;
   styles: { composerFill: ViewStyle };
   attachActions: MenuAction[];
   attachFrom: (source: string) => void;
   send: () => Promise<void>;
-  startVoiceCall: () => Promise<void>;
   onSlashAction: (action: SlashActionId) => void;
   /** The composer holds no text: the last of it was deleted or sent. */
   onEmptied?: () => void;
@@ -120,15 +116,12 @@ export function ThreadComposer({
   replyTargetId,
   replyQuotes,
   attachmentIds,
-  botId,
-  canCall,
   onCall,
   sending,
   styles,
   attachActions,
   attachFrom,
   send,
-  startVoiceCall,
   onSlashAction,
   onEmptied,
   model,
@@ -458,19 +451,6 @@ export function ThreadComposer({
   } as const;
   // Each control keeps the 44-point tap target iOS asks for around its 32-point circle.
   const pillHitSlop = (44 - composerPillStyle.width) / 2;
-
-  /**
-   * Calling is the most important thing this composer does, so it says what it is: a glyph
-   * alone reads as a decoration, and it disappeared whenever the box had text.
-   */
-  const callPillStyle = {
-    height: composerPillStyle.height,
-    borderRadius: composerPillStyle.borderRadius,
-    paddingHorizontal: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  } as const;
 
   // One line of text with its padding, as measured while the box is empty. The pills and attach
   // button centre on it: the bar can grow past 44 (font scale, Android text metrics), and a fixed
@@ -947,37 +927,6 @@ export function ThreadComposer({
                   </View>
                 </Pressable>
               )}
-              {(canCall ?? Boolean(botId)) && !onCall ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t`Call`}
-                  hitSlop={pillHitSlop}
-                  onPress={() => void startVoiceCall()}
-                  style={{ marginBottom: pillInset }}
-                >
-                  <GlassSurface
-                    tint={tokens.primary}
-                    style={callPillStyle}
-                    fallbackStyle={{ backgroundColor: tokens.primary }}
-                  >
-                    <NativeSymbol
-                      ios="waveform"
-                      android="pulse-outline"
-                      size={15}
-                      color={tokens.primaryForeground}
-                    />
-                    <Text
-                      style={{
-                        color: tokens.primaryForeground,
-                        fontSize: 14,
-                        fontWeight: "600",
-                      }}
-                    >
-                      {t`Call`}
-                    </Text>
-                  </GlassSurface>
-                </Pressable>
-              ) : null}
               {canSend ? sendButton : null}
             </TrailingControls>
           )}

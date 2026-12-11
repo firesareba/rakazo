@@ -124,6 +124,8 @@ it("publishes the members the chat loads to its title", () => {
       groupId: "group-1",
       inGroup: true,
       readOnly: false,
+      canCall: false,
+      startCall: vi.fn(),
       displayName: "Duo",
       titleName: "Duo",
       groupMembers: members,
