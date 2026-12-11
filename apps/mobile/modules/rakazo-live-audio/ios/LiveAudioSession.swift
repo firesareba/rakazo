@@ -24,6 +24,17 @@ enum LiveAudioError: Error {
   }
 }
 
+/**
+ * Signals when the session holding it is fully gone. Declared before the engine property so
+ * it is released after the engine during teardown: the module waits on it before starting a
+ * replacement engine, because starting one while the old engine is still deallocating aborts
+ * inside AudioToolbox in the simulator (AURemoteIO RPC timeout).
+ */
+final class RetirementToken {
+  let semaphore = DispatchSemaphore(value: 0)
+  deinit { semaphore.signal() }
+}
+
 final class LiveAudioSession: NSObject {
 
   /// Everything the native layer can tell JS about the call.
@@ -44,6 +55,7 @@ final class LiveAudioSession: NSObject {
   /// The bots on this call, in call order; each gets its own player node.
   private let botIds: [String]
 
+  let retirementToken = RetirementToken()
   private var session: URLSession?
   private var socket: URLSessionWebSocketTask?
   private var engine = AVAudioEngine()
@@ -58,7 +70,25 @@ final class LiveAudioSession: NSObject {
   private var upCarry = Data()
   private var nextSampleTimes: [String: Int64] = [:]
   private var playing = false
-  private(set) var stopped = false
+  private let stateLock = NSLock()
+  private var stoppedFlag = false
+  /// Read from the render tap, the socket queue and the module queue alike.
+  private(set) var stopped: Bool {
+    get {
+      stateLock.lock()
+      defer { stateLock.unlock() }
+      return stoppedFlag
+    }
+    set {
+      stateLock.lock()
+      stoppedFlag = newValue
+      stateLock.unlock()
+    }
+  }
+
+  /// Serializes teardown: a stop racing the socket-failure path waits for the first teardown
+  /// to finish instead of tearing the same engine down twice underneath it.
+  private let teardownLock = NSLock()
   private var loggedConversionFailure = false
   private var loggedFirstBuffer = false
   private var loggedAudibleBuffer = false
@@ -288,7 +318,18 @@ final class LiveAudioSession: NSObject {
   }
 
   func stop() {
-    guard !stopped else { return }
+    guard teardown() else { return }
+    onFrame?(.closed(nil))
+    onFrame = nil
+  }
+
+  /// Stops the engine and socket exactly once, on whichever queue gets here first. The
+  /// socket-failure path runs this before telling JS, so a retry triggered by that message
+  /// can never start a replacement engine against a graph that has not been torn down yet.
+  private func teardown() -> Bool {
+    teardownLock.lock()
+    defer { teardownLock.unlock() }
+    guard !stopped else { return false }
     stopped = true
     playing = false
     socket?.cancel(with: .normalClosure, reason: nil)
@@ -307,8 +348,7 @@ final class LiveAudioSession: NSObject {
     if ownsAudioSession {
       try? AVAudioSession.sharedInstance().setActive(false)
     }
-    onFrame?(.closed(nil))
-    onFrame = nil
+    return true
   }
 
   // MARK: Capture up
@@ -567,11 +607,17 @@ final class LiveAudioSession: NSObject {
       guard let self else { return }
       switch message {
       case .failure(let error):
-        if !self.stopped {
+        let wasActive = !self.stopped
+        if wasActive {
           NSLog("[LiveAudio] socket failed: %@", String(describing: error))
-          self.onFrame?(.error("The voice connection failed."))
         }
-        self.stop()
+        // Tear down before JS hears about it: the JS side retries by starting a replacement
+        // session, and that start must never overlap this engine's teardown or deallocation.
+        self.teardown()
+        if wasActive {
+          self.onFrame?(.error("The voice connection failed."))
+          self.onFrame = nil
+        }
       case .success(.data(let data)):
         guard !self.stopped else { return }
         self.onAudioChunk(data)

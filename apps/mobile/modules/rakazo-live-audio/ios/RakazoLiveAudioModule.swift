@@ -5,6 +5,25 @@ import AVFAudio
 public class RakazoLiveAudioModule: Module {
   private var session: LiveAudioSession?
 
+  /**
+   * Stops the current session and waits until it has fully deallocated before returning.
+   * Starting the replacement engine while the old one is still deallocating aborts the
+   * process inside AudioToolbox (AURemoteIO RPC timeout in the simulator), so a retry after
+   * a dropped socket goes through here first. The wait is capped: a session that somehow
+   * outlives it must not wedge every later start.
+   */
+  private func retireCurrentSession() {
+    let token: RetirementToken? = {
+      guard let old = session else { return nil }
+      session = nil
+      old.stop()
+      return old.retirementToken
+    }()
+    guard let token else { return }
+    _ = token.semaphore.wait(timeout: .now() + .seconds(5))
+    Thread.sleep(forTimeInterval: 0.1)
+  }
+
   public func definition() -> ModuleDefinition {
     Name("RakazoLiveAudio")
 
@@ -24,8 +43,7 @@ public class RakazoLiveAudioModule: Module {
         return
       }
       // A new call supersedes the previous one, including while its startup is still negotiating.
-      self.session?.stop()
-      self.session = nil
+      self.retireCurrentSession()
       let session = LiveAudioSession(
         url: parsed, headers: headers, ownsAudioSession: ownsAudioSession, botIds: botIds
       )

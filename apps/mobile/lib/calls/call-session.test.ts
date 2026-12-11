@@ -445,9 +445,12 @@ describe("mobile call session", () => {
     closed?.("");
     expect(pipe.remove).toHaveBeenCalledOnce();
 
-    // A dropped socket does not immediately hand the call to the turn loop.
+    // A dropped socket neither hands the call to the turn loop nor retries instantly: the
+    // native side is still tearing the old audio engine down, and a replacement starting
+    // inside that teardown aborts the app.
     expect(fake.signals).toHaveLength(0);
-    await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(2));
+    expect(startLiveAudio).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(2), { timeout: 5_000 });
     expect(fake.signals).toHaveLength(0);
     retry.resolve(undefined);
   });
@@ -474,7 +477,9 @@ describe("mobile call session", () => {
     // Every attempt starts a pipe, then reports the same transport failure. The bounded
     // retry budget runs out after the initial attempt and three retries.
     for (let attempt = 0; attempt <= LIVE_PIPE_MAX_RETRIES; attempt += 1) {
-      await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(attempt + 1));
+      await vi.waitFor(() => expect(startLiveAudio).toHaveBeenCalledTimes(attempt + 1), {
+        timeout: 10_000,
+      });
       await flush();
       onFrame?.({ kind: "error", message: "The live voice session could not start." });
       await flush();

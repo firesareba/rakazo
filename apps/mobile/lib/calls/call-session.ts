@@ -32,7 +32,7 @@ import { MAX_TURN_FAILURES, productionDeps } from "./call-deps";
 import { autoLanguageNeedsTranscription } from "./call-language-preference";
 import { ownsCallAudioSession } from "./call-mode";
 import type { CallDeps, CallEnded, CallState, CallSwitch } from "./call-session-types";
-import { LIVE_PIPE_MAX_RETRIES } from "./live-pipe";
+import { LIVE_PIPE_MAX_RETRIES, LIVE_PIPE_RETRY_MS } from "./live-pipe";
 
 export type {
   CallDeps,
@@ -93,6 +93,7 @@ let livePipe: { remove(): void } | undefined;
 let livePipeStarting = false;
 /** A dropped socket is retried a bounded number of times before turn-based fallback. */
 let livePipeRetries = 0;
+let livePipeRetry: AbortController | null = null;
 /** The API context the pipe connects with, captured when the call starts. */
 let liveApi: ApiRequestContext | undefined;
 /** Whether this call's pipe configures the phone's audio session; CallKit may own it. */
@@ -254,6 +255,8 @@ export function endCall(): void {
   livePipe?.remove();
   livePipe = undefined;
   livePipeStarting = false;
+  livePipeRetry?.abort();
+  livePipeRetry = null;
   const pipeUrl = liveApi
     ? `${liveApi.apiBase.replace(/^http/, "ws")}/api/voice/live?callId=${encodeURIComponent(callId)}`
     : undefined;
@@ -399,8 +402,23 @@ function scheduleLivePipeRetry(pipeCallId: string): void {
     void listen();
     return;
   }
-  livePipeRetries += 1;
-  startLivePipe();
+  // The wait matters beyond politeness to a dead server: the native side is still tearing
+  // the dropped pipe's audio engine down, and a replacement starting inside that teardown
+  // aborts the app inside AudioToolbox.
+  const attempt = ++livePipeRetries;
+  const retry = new AbortController();
+  livePipeRetry?.abort();
+  livePipeRetry = retry;
+  void bestEffort(
+    "retry the live voice pipe",
+    (async () => {
+      await abortableDelay(LIVE_PIPE_RETRY_MS * 2 ** (attempt - 1), retry.signal);
+      if (retry.signal.aborted || callId !== pipeCallId || !state || livePipe || livePipeStarting) {
+        return;
+      }
+      startLivePipe();
+    })(),
+  );
 }
 
 function startLivePipe(): void {
