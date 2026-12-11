@@ -80,6 +80,10 @@ WORKDIR /app
 # --link keeps each layer independent of the ones below, so an unchanged one is reused as is.
 COPY --link --from=deps /app /app
 COPY --link --from=build /app /app
+# A production install alone ships no Prisma engine binaries, so the migrate one-shot would
+# try to download the schema engine into read-only node_modules and fail. Generate here as
+# root, where the write is allowed and the engines ship in the image.
+RUN pnpm --filter @rakazo/db generate
 RUN install -d -m 750 -o node -g node /data /app/apps/web/node_modules/.vite-temp /app/apps/web/asset-archive /run/ingress
 # Last root step, so a cached earlier layer cannot be the filesystem that ships.
 RUN /tmp/apt-security.sh --check && rm -f /tmp/apt-security.sh
