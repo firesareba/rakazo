@@ -355,7 +355,9 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
     const node = new AudioWorkletNode(context, "capture-processor");
     node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onFrame(new Uint8Array(event.data));
     source.connect(node);
-    source.connect(context.destination);
+    // The node outputs silence; connecting it (not the mic source) to the destination keeps
+    // the graph pulling the worklet without playing the microphone back through the speakers.
+    node.connect(context.destination);
     return {
       close() {
         node.disconnect();

@@ -207,8 +207,10 @@ async function liveEvents(
       if (!frame) return;
       for (const session of live.sessions) {
         if (frame.type === "endTurn") session.endTurn();
-        else if (frame.type === "interrupt") session.interrupt();
-        else session.sendText(frame.text);
+        else if (frame.type === "interrupt") {
+          getLogger().info("live voice interrupt requested", { callId });
+          session.interrupt();
+        } else session.sendText(frame.text);
       }
     },
     onClose() {

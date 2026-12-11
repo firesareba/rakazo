@@ -681,10 +681,12 @@ async function pump(entry: LiveCallSession): Promise<void> {
           void reopenLiveSession(entry);
           break;
         case "turnComplete":
+          getLogger().info("live turn complete", { callId: entry.callId, botId: entry.botId });
           for (const pipe of [...entry.pipes]) pipe({ kind: "turnComplete" });
           await flushLiveTurnText(entry, "both");
           break;
         case "interrupted":
+          getLogger().info("live turn interrupted", { callId: entry.callId, botId: entry.botId });
           for (const pipe of [...entry.pipes]) pipe({ kind: "interrupted" });
           // What the bot managed to say before the caller cut in is still its turn's words.
           await flushLiveTurnText(entry, "model");
