@@ -3,7 +3,7 @@
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "./live-audio";
+import { BargeInDetector, LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "./live-audio";
 
 class FakeAudioContext {
   static current: FakeAudioContext | undefined;
@@ -158,6 +158,37 @@ class FakeWebSocket {
     this.onclose?.();
   }
 }
+
+describe("BargeInDetector", () => {
+  /** One 16 ms frame at a constant amplitude. */
+  const frame = (amplitude: number) => new Uint8Array(new Int16Array(256).fill(amplitude).buffer);
+  const loud = frame(12000);
+  const quiet = frame(100);
+
+  it("fires once the caller has been loud over the reply for long enough", () => {
+    const detector = new BargeInDetector();
+    for (let i = 0; i < 6; i++) expect(detector.feed(loud, true)).toBe(false);
+    expect(detector.feed(loud, true)).toBe(true);
+    // Not again for the same utterance.
+    expect(detector.feed(loud, true)).toBe(false);
+  });
+
+  it("ignores quiet input and short bursts", () => {
+    const detector = new BargeInDetector();
+    for (let i = 0; i < 20; i++) expect(detector.feed(quiet, true)).toBe(false);
+    expect(detector.feed(loud, true)).toBe(false);
+    expect(detector.feed(loud, true)).toBe(false);
+    expect(detector.feed(quiet, true)).toBe(false);
+  });
+
+  it("re-arms once playback stops", () => {
+    const detector = new BargeInDetector();
+    for (let i = 0; i < 7; i++) detector.feed(loud, true);
+    expect(detector.feed(loud, false)).toBe(false);
+    for (let i = 0; i < 6; i++) expect(detector.feed(loud, true)).toBe(false);
+    expect(detector.feed(loud, true)).toBe(true);
+  });
+});
 
 describe("openMicrophone", () => {
   it("falls back to ScriptProcessor when the capture worklet cannot load", async () => {

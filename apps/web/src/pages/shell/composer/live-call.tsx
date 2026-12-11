@@ -3,7 +3,12 @@ import { Button } from "@rakazo/ui-web";
 import { MicOff, Phone, PhoneOff, PhoneOutgoing } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { LiveCall, LiveTranscript } from "../../../lib/calls/live-audio";
-import { LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "../../../lib/calls/live-audio";
+import {
+  BargeInDetector,
+  LiveAudioPlayer,
+  liveCallWithAudio,
+  openMicrophone,
+} from "../../../lib/calls/live-audio";
 
 /**
  * One live voice call: microphone audio streams to the voice session and spoken audio
@@ -70,8 +75,11 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
       player,
     );
     callRef.current = call;
+    const bargeIn = new BargeInDetector();
     void openMicrophone((pcm) => {
-      if (!mutedRef.current) call.sendAudio(pcm);
+      if (mutedRef.current) return;
+      call.sendAudio(pcm);
+      if (bargeIn.feed(pcm, player.isPlaying())) call.interrupt();
     })
       .then((mic) => {
         if (disposed) mic.close();

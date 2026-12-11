@@ -194,6 +194,17 @@ export class LiveAudioPlayer {
     this.nextStarts.set(botId, at + buffer.duration);
   }
 
+  /** Whether bot audio is sounding or already scheduled to sound. */
+  isPlaying(): boolean {
+    if (this.sources.size) return true;
+    if (!this.context) return false;
+    const now = this.context.currentTime;
+    for (const next of this.nextStarts.values()) {
+      if (next > now) return true;
+    }
+    return false;
+  }
+
   /** Stops current and queued audio; late decodes cannot start again after an interruption. */
   flush(botId?: string): void {
     const stop = (id: string) => {
@@ -220,6 +231,44 @@ export class LiveAudioPlayer {
     this.closed = true;
     this.flush();
     void this.context?.close();
+  }
+}
+
+/**
+ * Barge-in from the caller's own level: sustained loud frames while bot audio is playing
+ * mean the caller is talking over the reply. Fires once per utterance; the provider's own
+ * interruption signal stays the primary path, this covers playback the provider missed.
+ */
+export class BargeInDetector {
+  private loudMs = 0;
+  private fired = false;
+
+  constructor(
+    private readonly threshold = 0.1,
+    private readonly sustainedMs = 100,
+  ) {}
+
+  feed(pcm: Uint8Array, botPlaying: boolean): boolean {
+    if (!botPlaying) {
+      this.loudMs = 0;
+      this.fired = false;
+      return false;
+    }
+    const samples = Math.floor(pcm.byteLength / 2);
+    if (!samples) return false;
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    let sum = 0;
+    for (let i = 0; i < samples; i += 1) {
+      const value = view.getInt16(i * 2, true) / 32768;
+      sum += value * value;
+    }
+    const rms = Math.sqrt(sum / samples);
+    this.loudMs = rms >= this.threshold ? this.loudMs + samples / 16 : 0;
+    if (this.loudMs >= this.sustainedMs && !this.fired) {
+      this.fired = true;
+      return true;
+    }
+    return false;
   }
 }
 
