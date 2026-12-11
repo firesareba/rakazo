@@ -5,7 +5,7 @@ import type { Actor } from "@rakazo/contracts";
 import { getLogger } from "@rakazo/logging";
 
 import type { Context, Hono } from "hono";
-import type { WSEvents } from "hono/ws";
+import type { WSContext, WSEvents } from "hono/ws";
 import type { isTrustedOrigin } from "../auth/trusted-origins.js";
 import { crossSiteCookieRequest } from "../http/rpc-route.js";
 import { attachLivePipe, callerOwnsCall, liveSessionsForCall } from "./live-session.js";
@@ -37,8 +37,6 @@ export function guardLiveClientFrame(
   if (audioBytes !== undefined) {
     if (audioBytes > MAX_AUDIO_FRAME_BYTES) return "too-large";
   } else if (typeof data === "string" && data.length > MAX_CLIENT_TEXT_CHARS) {
-    return "too-large";
-  } else if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
     return "too-large";
   }
   while (timestamps.length && timestamps[0]! <= now - 1000) timestamps.shift();
@@ -125,9 +123,11 @@ async function liveEvents(
     sessions: [] as LiveVoiceSession[],
     detach: () => {},
     frameTimes: [] as number[],
+    socket: undefined as WSContext<WebSocketLike> | undefined,
   };
   return {
     onOpen(_event, ws) {
+      live.socket = ws;
       const attached = handles.flatMap((handle) => {
         const pipe = attachLivePipe(callId, handle.botId, (frame) => {
           if (ws.readyState !== 1) return;
@@ -186,7 +186,7 @@ async function liveEvents(
     onMessage(event) {
       const data = event.data as unknown;
       if (guardLiveClientFrame(data, live.frameTimes) !== "ok") {
-        ws.close(1009, "The live voice frame is too large or too frequent.");
+        live.socket?.close(1009, "The live voice frame is too large or too frequent.");
         return;
       }
       if (data instanceof Uint8Array) {
