@@ -60,10 +60,19 @@ export function LiveCallOverlay({ callId, onClose }: { callId?: string; onClose:
         else micRef.current = mic;
         setStatus("live");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         shutdown();
         setStatus("ended");
-        setDetail(t`Microphone permission is needed for a live call.`);
+        // Only a refused or missing microphone is a permission problem; anything else
+        // (a blocked capture module, no audio device) should say what actually failed.
+        setDetail(
+          error instanceof DOMException &&
+            (error.name === "NotAllowedError" || error.name === "NotFoundError")
+            ? t`Microphone permission is needed for a live call.`
+            : error instanceof Error && error.message
+              ? error.message
+              : t`The microphone could not be opened.`,
+        );
       });
     return () => {
       disposed = true;

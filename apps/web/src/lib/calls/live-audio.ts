@@ -256,6 +256,16 @@ function pcmToWavBytes(pcm: Uint8Array): Uint8Array {
   return wav;
 }
 
+/** Float32 samples as mono PCM16, clamped the same way the capture worklet clamps them. */
+function pcm16FromFloat32(float: Float32Array): Uint8Array {
+  const int16 = new Int16Array(float.length);
+  for (let i = 0; i < float.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, float[i]!));
+    int16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return new Uint8Array(int16.buffer);
+}
+
 /**
  * Captures microphone audio as 16 kHz mono PCM16 frames. Uses an AudioWorklet when the
  * browser has one and falls back to ScriptProcessor where it does not.
@@ -306,10 +316,31 @@ export async function openMicrophone(onFrame: (pcm: Uint8Array) => void): Promis
       },
     };
   } catch (error) {
-    source.disconnect();
-    for (const track of stream.getTracks()) track.stop();
-    void context.close();
-    throw error;
+    try {
+      // The worklet module can be refused (for example by a strict CSP) in a browser that
+      // still has ScriptProcessor: capture there rather than failing the call.
+      const processor = context.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = (event) => {
+        onFrame(pcm16FromFloat32(event.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      // A processor only runs while connected to the destination; it outputs silence.
+      processor.connect(context.destination);
+      return {
+        close() {
+          processor.onaudioprocess = null;
+          processor.disconnect();
+          source.disconnect();
+          for (const track of stream.getTracks()) track.stop();
+          void context.close();
+        },
+      };
+    } catch {
+      source.disconnect();
+      for (const track of stream.getTracks()) track.stop();
+      void context.close();
+      throw error;
+    }
   } finally {
     URL.revokeObjectURL(workletUrl);
   }

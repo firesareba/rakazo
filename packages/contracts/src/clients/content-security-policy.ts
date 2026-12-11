@@ -42,6 +42,8 @@ const APP_DIRECTIVES: Record<string, string[]> = {
   "connect-src": ["'self'"],
   // The /novnc screen proxy, the HTML viewer shell and PDF object URLs.
   "frame-src": ["'self'", "blob:"],
+  // The live call captures microphone audio in an AudioWorklet loaded from a blob: URL.
+  "worker-src": ["'self'", "blob:"],
   "object-src": ["'none'"],
   "base-uri": ["'self'"],
   "form-action": ["'self'"],

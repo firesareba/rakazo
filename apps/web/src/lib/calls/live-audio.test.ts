@@ -3,7 +3,7 @@
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LiveAudioPlayer, liveCallWithAudio } from "./live-audio";
+import { LiveAudioPlayer, liveCallWithAudio, openMicrophone } from "./live-audio";
 
 class FakeAudioContext {
   static current: FakeAudioContext | undefined;
@@ -42,6 +42,28 @@ class FakeAudioContext {
 
   close() {
     return Promise.resolve();
+  }
+
+  audioWorklet = {
+    addModule: vi.fn(async () => {
+      throw new Error("Blocked by CSP");
+    }),
+  };
+
+  processor = {
+    onaudioprocess: null as
+      | ((event: { inputBuffer: { getChannelData(): Float32Array } }) => void)
+      | null,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+
+  createMediaStreamSource() {
+    return { connect: vi.fn(), disconnect: vi.fn() };
+  }
+
+  createScriptProcessor() {
+    return this.processor;
   }
 }
 
@@ -136,6 +158,37 @@ class FakeWebSocket {
     this.onclose?.();
   }
 }
+
+describe("openMicrophone", () => {
+  it("falls back to ScriptProcessor when the capture worklet cannot load", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    const stop = vi.fn();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) },
+    });
+    if (typeof URL.createObjectURL !== "function") {
+      Object.defineProperty(URL, "createObjectURL", {
+        configurable: true,
+        value: () => "blob:capture",
+      });
+      Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => {} });
+    }
+    const onFrame = vi.fn();
+    const mic = await openMicrophone(onFrame);
+
+    const processor = FakeAudioContext.current!.processor;
+    processor.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array([0, -1, 1, 0.5]) },
+    });
+    expect(onFrame).toHaveBeenCalledWith(
+      new Uint8Array(new Int16Array([0, -32768, 32767, 16383]).buffer),
+    );
+
+    mic.close();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+});
 
 describe("liveCallWithAudio", () => {
   beforeEach(() => {
