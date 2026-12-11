@@ -333,3 +333,61 @@ the ts.net host (tailscale serve → web :5173 → api :3100, both tiers now for
 screenshots land in `.sim-shots/`. Diagnostics kept in the native pipe (negotiation
 attempts with route inputs, first-buffer/audible peaks, periodic capture levels,
 first send, socket/engine failures) earned their keep — trim only with care.
+
+## 2026-12-10: transport hardening, client reattachment, speaker approval
+
+Branch pushed through `af920c0e0` (docs commit follows). Everything below is
+test-verified on the VPS checkout; none of it is device- or runtime-observed. Commits
+since the 2026-12-07 final section, in order:
+
+- `c9e791227` Fix live-call hang-up during pipe startup.
+- `9ff7c003d` Reopen live sessions after provider closing — on `closing` the server opens
+  a replacement session; pipes, tools, transcripts and approvals survive; the `closed`
+  pipe frame is sent only on real terminal closure or reopen failure.
+- `f49585ae4` Stop live browser audio on interruption.
+- `96ca79679` Cover the web group-call entry point.
+- `5629862ea` Bound live voice client frames — `guardLiveClientFrame` on the WS route:
+  ≤ 32 KiB audio, ≤ 8 KiB text, ≤ 250 frames/s per socket, close 1009 otherwise; the
+  rate window is per connection, so one flooded pipe cannot spend another's budget.
+- `fd50d3f69` Retry a dropped mobile live pipe — bounded immediate retries
+  (`LIVE_PIPE_MAX_RETRIES` in `apps/mobile/lib/calls/live-pipe.ts`) before turn-based
+  fallback; `closing` is ignored client-side on purpose (the server reopens underneath);
+  the retry counter resets on `ready`.
+- `af920c0e0` Reconnect a dropped web live socket — bounded retries (3 × 500 ms) inside
+  `liveCallWithAudio`; terminal on `close()` or the server's `closed` frame; after the
+  budget the call is reported lost ("The voice connection was lost."). The route's
+  `onerror` no longer ends the call by itself — close decides.
+
+Verification at `af920c0e0`: api calls 156 (incl. frame-guard tests), mobile call
+session 159 (incl. retry/exhaustion/closing tests), web 3130 (incl. reconnect tests),
+group-entry tests, `pnpm checks` 211/211; api typecheck clean except the 2 known
+pre-existing stripe errors, mobile and web typechecks clean.
+
+VPS trap: `/home/ubuntu/rakazo-src` had silently sat at `c9e791227` because nothing
+ran `git fetch` before `git reset --hard origin/gemini-live-voice`; that produced 5
+phantom call-session failures that do not exist at HEAD. Always `git fetch -q origin`
+first. A leaked `mockImplementation` (non-`Once`) in a test also poisoned later tests
+in the same file — mobile tests have no automatic mock reset; use
+`mockImplementationOnce` per attempt.
+
+Audit-item status from 2026-12-07: item 5 (`closing` ignored by mobile) is now an
+intentional, tested design (server-side reopen; the pipe rides through). Items 1–3
+(hang-up during negotiation cannot stop the pipe; failed final start leaks the socket;
+invalid-format continue after a rebuild) are still open. Item 4's rapid
+attach/detach and duplicate-pipe concerns are now partially guarded server-side by the
+frame/rate limits, but no dedicated tests exist for rapid attach/detach yet.
+
+**The owner approved speaker testing on 2026-12-10** ("speaker tests are okay now").
+The never-play-Mac-audio hard rule is lifted for announced tests: state what will play
+before playing it, keep levels moderate, and prefer the BlackHole deterministic route
+(TESTING.md Layer 1) whenever it can do the job.
+
+Remaining before any PR (owner tests personally; no PR without explicit approval):
+
+1. Deploy a fresh server image from HEAD to the VPS (`gemini-live-mobile17` predates
+   all of the commits above).
+2. Rebuild + install the simulator binary from HEAD.
+3. BlackHole duplex assert: scripted WAV → user transcript persisted → reply audio
+   frames → barge-in flush.
+4. Group-call simulator run: group entry, per-bot playback, meeting fan-out.
+5. Layer 2 device matrix, then the PR gate (PR-GATE.md).

@@ -93,3 +93,20 @@ speakers was tried and abandoned — unreliable levels, and it must never be don
 without the owner's explicit permission; **never raise or play Mac audio unannounced**
 (see HANDOFF.md). Group-call simulator verification and the Layer 2 device pass
 remain (HANDOFF.md, "2026-12-07 (final)").
+
+## Status — 2026-12-10
+
+Transport hardening added since the audit, all test-supported and none of it
+device-observed: client frame guards on the live route (≤ 32 KiB audio, ≤ 8 KiB text,
+≤ 250 frames per second per socket, close 1009 — `voice-live.test.ts`), the mobile pipe
+retrying a dropped socket a bounded number of times before turn-based fallback with
+`closing` riding through without detaching (`call-session.test.ts`), the browser socket
+reconnecting with bounded retries and terminal `closed`/hang-up handling
+(`live-audio.test.ts`), and the web group-call entry point (`use-bot-call.test.tsx`).
+Green at code HEAD `af920c0e0`: api calls 156, mobile call session 159, web 3130,
+`pnpm checks` 211/211; api typecheck clean except the 2 known pre-existing stripe
+errors, mobile and web typechecks clean. The 2026-12-07 evidence caveats stand:
+runtime duplex is still undemonstrated — the BlackHole assert (scripted WAV →
+transcript → reply audio → barge-in), the group-call simulator run, and the Layer 2
+device pass remain. The owner approved speaker testing on 2026-12-10, so acoustic
+injection may now be used when announced; BlackHole stays the deterministic default.

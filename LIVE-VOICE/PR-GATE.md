@@ -21,7 +21,8 @@ Findings triaged with evidence; ignore the known pre-existing `stripe-invoice-re
 type errors that exist on upstream `main`.
 
 **Layer 2 — Repository gates.** `pnpm checks` equivalent for touched areas: all vitest suites
-green (server: 126 in `apps/api/src/calls/`; adapters voice/mcp suites), `tsc --noEmit` clean
+green (server: 156 in `apps/api/src/calls/` at `af920c0e0`; adapters voice/mcp suites),
+`tsc --noEmit` clean
 except the known pre-existing stripe errors, Biome clean, PR description in the repo's format
 (`## What / ## Why / ## Changes / ## Risk / ## Tested` per AGENTS.md), no `CHANGELOG.md`
 edits, no vendored vendor SDK, provider code confined to its own folder, no
@@ -30,9 +31,9 @@ provider-specific env vars where a generic connection exists.
 **Layer 3 — Manual auth/tenancy review** (read the whole diff, line by line, for):
 - `/api/voice/live` auth: session cookie required, origin gate, no session opened for an
   unauthenticated caller
-- The route must resolve `callId` **against the caller's own calls** (the current draft
-  attaches by callId alone — a caller-supplied callId must be validated as theirs; implement
-  + test before the audit)
+- The route must resolve `callId` **against the caller's own calls** (done: `callerOwnsCall`
+  in `apps/api/src/calls/live-session.ts` resolves the call request's bot against the
+  actor's space before attaching; covered in `live-session.test.ts`)
 - Transcript writes scoped by user/space (RLS) and idempotent (unique-violation swallowed)
 - Session registry cannot leak across users or calls; terminal paths always
   `closeLiveForCall`

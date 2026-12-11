@@ -23,7 +23,8 @@ turn-based routes, and they share the one session.
                     │     ├─ inputTranscript ──► pipes + sink.persistUserTurn(text)   │
                     │     ├─ outputTranscript ─► pipes + sink.persistModelTurn(text)  │
                     │     ├─ turnComplete ────► pipes (turn helpers finish here)      │
-                    │     ├─ closing ─────────► pipes (reconnect/handoff soon)         │
+                    │     ├─ closing ────────► reopen the session (pipes ride through) │
+                    │     ├─ toolCall ─────────► tool executor + spoken approval       │
                     │     └─ closed ──────────► closeLiveForCall (registry cleanup)    │
                     │                                          │                       │
                     │   transcript sink ──► thread messages (clientNonce               │
@@ -127,26 +128,33 @@ Server → client:
 - `{"type":"inputTranscript"|"outputTranscript","text":…}`
 - `{"type":"turnComplete"}`
 - `{"type":"interrupted"}`
-- `{"type":"closing"}` — the provider will end the session soon (mid-call re-open is a
-  server concern; clients should ride it out or re-attach)
+- `{"type":"closing"}` — the provider will end this session soon; the server has already
+  opened its replacement and the pipes keep streaming (clients ignore this frame)
+- `{"type":"closed","reason":…}` — the call's live session is really over (or a reopen
+  failed); the call falls back or ends
 
 Client → server:
 
-- binary: one 16 kHz mono PCM16 chunk
-- `{"type":"endTurn"}` | `{"type":"interrupt"}` | `{"type":"text","text":…}`
+- binary: one 16 kHz mono PCM16 chunk (≤ 32 KiB; a socket may send at most 250 frames per
+  second and is closed with 1009 when a frame or the rate exceeds the limit)
+- `{"type":"endTurn"}` | `{"type":"interrupt"}` | `{"type":"text","text":…}` (text ≤ 8 KiB)
 
 Rejections: for ordinary (non-upgrade) requests, HTTP 401/403 from the middleware; upgrade requests are refused over the socket (4001 unauthorized / 4003 origin, 4000 when the call has
 no live session (answer first) or the overlay param is missing.
 
-## What is NOT built yet (handoff to `MOBILE-PLAN.md`)
+## What is built on this branch, and what is not
 
-1. **Native mobile transport — iOS built on this branch** (`AVAudioEngine`/
-   `AVAudioPlayerNode`, `apps/mobile/modules/rakazo-live-audio/`, speaking exactly this
-   protocol; simulator evidence partial, see HANDOFF.md audit). **Android not built**
-   (`AudioRecord`/`AudioTrack`, foreground-service lifecycle)
-2. **Mid-call session re-open** when the provider's session cap / `goAway` arrives
-   (server-side, persona re-seed + transcript continuity)
-3. **Pipe re-attach on reconnect** (network flap: re-attach to the same call session)
-4. **Mid-session tool calls (REQUIRED, not optional)** — Gemini Live function calls → Rakazo's
-   tool/approval executor with id-based de-dupe, voice-native approvals, and thread persistence
-5. Android parity for all of the above
+Built: the native iOS transport (`apps/mobile/modules/rakazo-live-audio/`, speaking exactly
+this protocol; simulator evidence partial — see the HANDOFF.md audit), the server-side
+mid-call re-open when the provider sends `goAway`/`closing` (replacement session; pipes,
+tools, transcripts and approvals survive), client reattachment on a dropped socket (the
+mobile pipe retries a bounded number of times before turn-based fallback; the browser
+socket reconnects and reports the loss when the budget runs out), and mid-session tool
+calls dispatched through Rakazo's executor with a spoken approval window (high-risk tools
+excluded from the live declaration set).
+
+Not built:
+
+1. **Verified runtime duplex** — the deterministic BlackHole pass (scripted WAV →
+   transcript → reply audio → barge-in) and the Layer 2 device matrix (`TESTING.md`)
+2. **Android parity** (`AudioRecord`/`AudioTrack`, foreground-service lifecycle)

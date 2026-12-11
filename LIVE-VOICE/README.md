@@ -52,12 +52,14 @@ What is NOT yet done: the real duplex call on a device/deploy with a tool-backed
 review with web sources from the past four months, and the 5-layer audit + owner approval +
 single upstream PR. Android parity is out of scope for now.
 
-Current test state: 143 tests green in `apps/api/src/calls/`, 152 in the Gemini Live suite,
-578+ in the adapters tools and voice suites, conformance + factory suites green. Typecheck clean
-except 2 pre-existing errors in
+Current test state (2026-12-10, HEAD `af920c0e0`): 156 tests green in `apps/api/src/calls/`,
+159 in the mobile call-session suite, 3130 across the web suite, `pnpm checks` 211/211.
+Typecheck clean except 2 pre-existing errors in
 `packages/adapters/src/providers/billing/stripe/stripe-invoice-refund.ts` that also fail on
-upstream `main` (do not "fix" them; they are not ours). Three failures in
-`packages/adapters/src/runs/assembly/run-runtime.test.ts` predate this branch and are not ours.
+upstream `main` (do not "fix" them; they are not ours). Runtime duplex is still not
+demonstrated on device — the BlackHole assert, the group-call simulator run and the Layer 2
+device pass remain (TESTING.md status sections). The owner approved speaker testing on
+2026-12-10.
 
 **Wire conformance was verified against the current Live API reference (September–December 2026)
 and two defects were found and fixed that no unit test could have caught:** the transcript
@@ -67,9 +69,9 @@ top-level `toolCall.functionCalls`, `args` as an object, `toolResponse.functionR
 matched by `id`, `interrupted` as the barge-in signal, base64 `inlineData` at 24 kHz out and
 `realtimeInput.audio` at 16 kHz in, `audioStreamEnd`, and `goAway` — matches.
 
-Deployed image: `ghcr.io/elie222/rakazo/app:gemini-live-mobile1` on the owner's VPS (see
-`OPERATIONS.md` for the exact build/deploy loop). Phase 5 is built as
-`gemini-live-mobile2`/`gemini-live-mobile3` locally and `gemini-live-mobile4` is deploying.
+Deployed image: `ghcr.io/elie222/rakazo/app:gemini-live-mobile17` on the owner's VPS (see
+`OPERATIONS.md` for the exact build/deploy loop). It predates the 2026-12-10 hardening
+commits and needs a rebuild before the next runtime pass.
 
 ## Document map
 
