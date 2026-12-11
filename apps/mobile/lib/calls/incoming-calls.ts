@@ -297,7 +297,12 @@ export async function respondToMobileCall(call: IncomingBotCall, action: "answer
       const voiceForAutomaticLanguage = autoLanguage
         ? await rpc("voice/status", {}, { requestContext: context })
         : undefined;
-      if (voiceForAutomaticLanguage?.transcribe === false)
+      // A live session transcribes the caller itself, so automatic language needs no
+      // separate transcription model either.
+      if (
+        voiceForAutomaticLanguage?.transcribe === false &&
+        voiceForAutomaticLanguage.live !== true
+      )
         throw new Error(autoLanguageNeedsTranscription());
       if (generation !== currentSessionGeneration())
         throw new Error(t`Something went wrong. Try again.`);
@@ -323,7 +328,7 @@ export async function respondToMobileCall(call: IncomingBotCall, action: "answer
         botName: call.name,
         botColor: call.color,
         botAvatarSet: call.avatarSet,
-        transcribe: voice.transcribe,
+        transcribe: Boolean(voice.transcribe || voice.live),
         autoLanguage,
         greeting: result.opening,
         answered: { callId: target.callId },

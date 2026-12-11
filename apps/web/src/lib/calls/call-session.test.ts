@@ -114,6 +114,14 @@ describe("call session", () => {
     expect(listen).toHaveBeenCalledWith(expect.objectContaining({ transcribe: true }));
   });
 
+  it("uploads call audio for server transcription on a live-only provider", async () => {
+    // The live session transcribes the clip itself, so no transcription model is required.
+    await answeredCall({ botId: "call-bot", botName: "Ada", transcribe: false, live: true });
+    await Promise.resolve();
+
+    expect(listen).toHaveBeenCalledWith(expect.objectContaining({ transcribe: true }));
+  });
+
   it("releases the microphone after an empty give-up without retrying automatically", async () => {
     await answeredCall({ botId: "call-bot", botName: "Ada", transcribe: false });
     await Promise.resolve();

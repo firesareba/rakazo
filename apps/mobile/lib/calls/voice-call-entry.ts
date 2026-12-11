@@ -38,13 +38,18 @@ export async function resolveVoiceCallPlan(
   const autoLanguage = purpose === "call" && deps.autoLanguage;
   const deviceDictationAvailable =
     deviceVoiceEnabled && !autoLanguage && (await deps.dictationAvailable());
-  if (deviceVoiceEnabled && deviceDictationAvailable) {
+  // A call on a live provider never needs device speech recognition: the live session hears
+  // the caller itself. Load the status first for calls so the device shortcut below cannot
+  // settle the plan before a live provider is known. Live counts only for calls: composer
+  // dictation has no session to borrow, so it still needs real transcription.
+  const loadedStatus = purpose === "call" ? await deps.loadVoiceStatus() : undefined;
+  const live = purpose === "call" && loadedStatus?.live === true;
+  if (deviceVoiceEnabled && deviceDictationAvailable && !live) {
     return { kind: "device", transcribe: false };
   }
 
-  const status = await deps.loadVoiceStatus();
-  // A live session hears the caller itself, so it needs no separate transcription.
-  const transcribe = status.transcribe || status.live === true;
+  const status = loadedStatus ?? (await deps.loadVoiceStatus());
+  const transcribe = status.transcribe || live;
   if (autoLanguage && !transcribe) return { kind: "dictation" };
   if (deviceVoiceEnabled && autoLanguage) {
     return { kind: "device", transcribe };
@@ -63,13 +68,16 @@ export async function resolveVoiceCallPlan(
   return { kind: "provider", transcribe };
 }
 
-/** True only when the provider is ready to transcribe. Any other outcome is false. */
+/**
+ * True when the provider can turn call audio into text, by transcription or by holding the
+ * call's live session. Any other outcome is false.
+ */
 export async function probeProviderTranscribe(
   loadVoiceStatus: () => Promise<VoiceCallStatus>,
 ): Promise<boolean> {
   try {
     const status = await loadVoiceStatus();
-    return status.ready && status.transcribe;
+    return status.ready && (status.transcribe || status.live === true);
   } catch {
     return false;
   }

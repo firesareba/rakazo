@@ -66,10 +66,13 @@ function startRingtone(): () => void {
 export function IncomingCall({
   bots,
   transcribe,
+  live,
   onAnswered,
 }: {
   bots: readonly Pick<Bot, "id" | "name" | "color" | "avatarSet" | "incomingCall">[];
   transcribe?: boolean;
+  /** The provider holds live sessions, so the answered call needs no transcription model. */
+  live?: boolean;
   onAnswered: (botId: string) => void;
 }) {
   const { t } = useLingui();
@@ -185,6 +188,7 @@ export function IncomingCall({
         botColor: bot.color,
         botAvatarSet: bot.avatarSet,
         transcribe,
+        live,
         autoLanguage,
         answered: { callId: call.callId, opening: answered.opening },
       });

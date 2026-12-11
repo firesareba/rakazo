@@ -22,6 +22,7 @@ const fake = vi.hoisted(() => ({
   call: null as unknown,
   autoLanguage: false,
   transcribe: true,
+  live: false,
   preferenceError: false,
   inAppRing: false,
   appState: null as string | null,
@@ -125,6 +126,7 @@ beforeEach(() => {
   fake.call = null;
   fake.autoLanguage = false;
   fake.transcribe = true;
+  fake.live = false;
   fake.preferenceError = false;
   fake.inAppRing = false;
   fake.appState = null;
@@ -134,7 +136,7 @@ beforeEach(() => {
     if (path === "spaces/list") return { current: { bots: [bot] }, spaces: [] };
     if (path === "threads/get") return { cursor: 1, messages: [] };
     if (path === "threads/answerCall") return { opening: "Hello" };
-    if (path === "voice/status") return { transcribe: fake.transcribe };
+    if (path === "voice/status") return { transcribe: fake.transcribe, live: fake.live };
     return { ok: true };
   });
 });
@@ -200,6 +202,17 @@ describe("mobile incoming calls", () => {
     );
     expect(fake.rpc.mock.calls.some(([path]) => path === "threads/answerCall")).toBe(false);
     expect(fake.startCall).not.toHaveBeenCalled();
+  });
+
+  it("answers in automatic mode on a live-only provider, whose session transcribes", async () => {
+    fake.autoLanguage = true;
+    fake.transcribe = false;
+    fake.live = true;
+    const call = await ring();
+    await respondToMobileCall(call, "answer");
+    expect(fake.startCall).toHaveBeenCalledWith(
+      expect.objectContaining({ transcribe: true, autoLanguage: true }),
+    );
   });
 
   it("does not start a call in a different language mode if settings cannot be read", async () => {

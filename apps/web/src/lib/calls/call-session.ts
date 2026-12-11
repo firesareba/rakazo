@@ -99,6 +99,8 @@ const hangUps = new Set<Promise<void>>();
 /** Bumped when the session ends: a hang-up still queued then would run signed out or as someone else. */
 let sessionEpoch = 0;
 let transcribe: boolean | undefined;
+/** The provider holds a live session for this call: it transcribes uploaded clips itself. */
+let live: boolean | undefined;
 let autoLanguage = false;
 let thread: ThreadSnapshot | null = null;
 let feed: {
@@ -174,6 +176,8 @@ export function startCall(call: {
   botColor?: string;
   botAvatarSet?: BotAvatarSet;
   transcribe?: boolean;
+  /** The provider holds live sessions, so no separate transcription model is needed to hear the caller. */
+  live?: boolean;
   autoLanguage?: boolean;
   /** The bot called and the user picked up: no ringing, and the bot speaks first. */
   answered?: { callId: string; opening: string };
@@ -185,6 +189,7 @@ export function startCall(call: {
   prepareCallAudio();
   callId = call.answered?.callId ?? call.opened?.callId ?? newClientId();
   transcribe = call.transcribe;
+  live = call.live;
   autoLanguage = call.autoLanguage ?? callAutoLanguage.get();
   spokenMemory.clear();
   replySpeech.clear();
@@ -618,15 +623,18 @@ async function listen() {
 /** Starts dictation unless it is already running, muted, or waiting on a typed secret. */
 async function openMic() {
   if (!state || micOpen || state.muted || pendingCallSecretAsk(thread)) return;
+  // A live session transcribes the uploaded clip itself, so it counts as server dictation
+  // even when the provider has no separate transcription model.
+  const serverTranscribe = transcribe || live;
   if (autoLanguage) {
     if (state.phase === "speaking" || replyStillWritten()) return;
-  } else if (state.phase === "speaking" && usesServerDictation(transcribe)) return;
+  } else if (state.phase === "speaking" && usesServerDictation(serverTranscribe)) return;
   micOpen = true;
   try {
     await dictation.listen({
       mode: "endpoint",
       callId,
-      transcribe,
+      transcribe: serverTranscribe,
       ...(autoLanguage ? { autoLanguage } : {}),
       onFinal: (text) => void handleTranscript(text),
     });

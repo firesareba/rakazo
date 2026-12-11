@@ -34,6 +34,7 @@ export function useBotCall({
         botColor: bot.color,
         botAvatarSet: bot.avatarSet,
         transcribe: voiceStatus ? Boolean(voiceStatus.transcribe) : undefined,
+        live: voiceStatus ? Boolean(voiceStatus.live) : undefined,
         opened: { callId: opened.callId },
       });
     } catch (error) {
@@ -60,6 +61,7 @@ export function useBotCall({
         botColor: representative.color,
         botAvatarSet: representative.avatarSet,
         transcribe: voiceStatus ? Boolean(voiceStatus.transcribe) : undefined,
+        live: voiceStatus ? Boolean(voiceStatus.live) : undefined,
         opened: { callId: opened.callId },
       });
     } catch (error) {

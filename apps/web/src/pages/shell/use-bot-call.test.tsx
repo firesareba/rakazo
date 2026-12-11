@@ -89,6 +89,8 @@ describe("useBotCall group calls", () => {
         botId: "bot-1",
         groupId: "group-1",
         botName: "Review team",
+        transcribe: true,
+        live: true,
         opened: { callId: "call-group-1" },
       }),
     );

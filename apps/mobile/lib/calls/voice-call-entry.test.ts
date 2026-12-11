@@ -17,7 +17,7 @@ function deps(options: { deviceVoice: boolean; dictation: boolean; status: Voice
 }
 
 describe("mobile voice call entry", () => {
-  it("starts a device-only call without asking the API for provider readiness", async () => {
+  it("starts a device-only call when the provider holds no live session either", async () => {
     const fakes = deps({
       deviceVoice: true,
       dictation: true,
@@ -28,7 +28,33 @@ describe("mobile voice call entry", () => {
       kind: "device",
       transcribe: false,
     });
-    expect(fakes.loadVoiceStatus).not.toHaveBeenCalled();
+    // A call asks first: a live provider must win over the device shortcut below.
+    expect(fakes.loadVoiceStatus).toHaveBeenCalledOnce();
+  });
+
+  it("uses a live provider even where device dictation is available", async () => {
+    const fakes = deps({
+      deviceVoice: true,
+      dictation: true,
+      status: { ready: true, transcribe: false, live: true },
+    });
+
+    await expect(resolveVoiceCallPlan(fakes)).resolves.toEqual({
+      kind: "provider",
+      transcribe: true,
+    });
+  });
+
+  it("does not count a live provider for composer dictation, which has no session", async () => {
+    const fakes = deps({
+      deviceVoice: true,
+      dictation: false,
+      status: { ready: true, transcribe: false, live: true },
+    });
+
+    await expect(resolveVoiceCallPlan(fakes, "dictation")).resolves.toEqual({
+      kind: "dictation",
+    });
   });
 
   it("keeps device speech but uses the configured transcriber for automatic language", async () => {
@@ -146,7 +172,7 @@ describe("mobile voice call entry", () => {
       kind: "device",
       transcribe: false,
     });
-    expect(fakes.loadVoiceStatus).not.toHaveBeenCalled();
+    expect(fakes.loadVoiceStatus).toHaveBeenCalledOnce();
   });
 });
 
@@ -185,6 +211,16 @@ describe("probeProviderTranscribe", () => {
     const loadVoiceStatus = vi.fn(async () => ({ ready: true, transcribe: false }));
 
     await expect(probeProviderTranscribe(loadVoiceStatus)).resolves.toBe(false);
+  });
+
+  it("is true for a live-only provider, whose session transcribes the call itself", async () => {
+    const loadVoiceStatus = vi.fn(async () => ({
+      ready: true,
+      transcribe: false,
+      live: true,
+    }));
+
+    await expect(probeProviderTranscribe(loadVoiceStatus)).resolves.toBe(true);
   });
 
   it("is false when the status probe throws", async () => {
