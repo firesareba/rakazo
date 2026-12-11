@@ -91,7 +91,6 @@ let micOpen = false;
 let livePipe: { remove(): void } | undefined;
 /** The pipe is starting: the fallback microphone stays shut until it answers either way. */
 let livePipeStarting = false;
-/** A dropped socket is retried a bounded number of times before turn-based fallback. */
 let livePipeRetries = 0;
 let livePipeRetry: AbortController | null = null;
 /** The API context the pipe connects with, captured when the call starts. */
@@ -394,17 +393,14 @@ async function listen(caption = ""): Promise<void> {
   await openMic();
 }
 
-/** Attaches this call to its live voice session: mic frames up, spoken audio back, all
- * native, with the call-side turn loop suppressed while the pipe carries the audio. */
+/** Attaches this call to its live voice session, turn loop suppressed while the pipe carries audio. */
 function scheduleLivePipeRetry(pipeCallId: string): void {
   if (!state || callId !== pipeCallId || livePipe || livePipeStarting) return;
   if (livePipeRetries >= LIVE_PIPE_MAX_RETRIES) {
     void listen();
     return;
   }
-  // The wait matters beyond politeness to a dead server: the native side is still tearing
-  // the dropped pipe's audio engine down, and a replacement starting inside that teardown
-  // aborts the app inside AudioToolbox.
+  // The wait also covers native teardown of the dropped engine; starting inside it aborts the app.
   const attempt = ++livePipeRetries;
   const retry = new AbortController();
   livePipeRetry?.abort();
