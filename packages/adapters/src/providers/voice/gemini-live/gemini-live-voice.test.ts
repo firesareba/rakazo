@@ -139,6 +139,18 @@ describe("GeminiLiveVoiceProvider", () => {
     expect((await events.next()).done).toBe(true);
   });
 
+  it("appends context without starting a turn", async () => {
+    const { session, socket } = stubbedSession();
+    await session.open();
+    session.sendContext?.("[Forge]: The bridge is ready.", "model");
+    expect(JSON.parse(socket.sent[1]!)).toEqual({
+      clientContent: {
+        turns: [{ role: "model", parts: [{ text: "[Forge]: The bridge is ready." }] }],
+        turnComplete: false,
+      },
+    });
+  });
+
   it("sends an audioStreamEnd frame when the turn ends", async () => {
     const { session, socket } = stubbedSession();
     await session.open();

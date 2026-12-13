@@ -48,6 +48,9 @@ interface LiveCallSession {
    * thread gets one message per turn rather than one per fragment. */
   pendingUserText: string;
   pendingModelText: string;
+  /** Whether a pipe has ever attached: idle closing only applies to piped sessions. */
+  hadPipe: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
   controller: AbortController;
   /** Who answered the call and where: every tool call the session makes runs in this scope. */
   actor: { userId: string; spaceId: string };
@@ -77,6 +80,13 @@ interface LiveCallTools {
   /** Serializes the session's tool calls so one approval window never overlaps another. */
   work?: Promise<void>;
 }
+
+/**
+ * How long a session whose last pipe detached stays open for a reattach (another device,
+ * a reconnect) before it is closed instead of idling upstream until the provider's own
+ * inactivity timeout. Sessions that never had a pipe are turn-based and stay open.
+ */
+export const LIVE_IDLE_GRACE_MS = 30_000;
 
 /** How long a spoken approval is held before silence counts as approving it. */
 const APPROVAL_WINDOW_MS = 12_000;
@@ -195,6 +205,7 @@ async function openLiveSession(
     pipes: new Set(),
     pendingUserText: "",
     pendingModelText: "",
+    hadPipe: false,
     controller,
     actor: { userId: actor.userId, spaceId: actor.spaceId },
     botId: input.botId ?? "",
@@ -262,7 +273,7 @@ async function liveSystemInstruction(
   const context = input.threadId
     ? await bestEffort(
         "loading the call's recent conversation",
-        liveCallContext(deps, actor, input.threadId, Boolean(meeting)),
+        liveCallContext(deps, actor, input.threadId, input.botId, Boolean(meeting)),
       )
     : undefined;
   const parts = [own, context, meeting].filter((part): part is string => Boolean(part));
@@ -272,8 +283,9 @@ async function liveSystemInstruction(
 /** Who is calling, and the last stretch of this chat's conversation, as session context. */
 async function liveCallContext(
   deps: VoiceDeps & { prisma: PrismaClient },
-  actor: Pick<Actor, "userId">,
+  actor: Pick<Actor, "userId" | "spaceId">,
   threadId: string,
+  botId: string | undefined,
   callerNamedByMeeting: boolean,
 ): Promise<string | undefined> {
   const caller = await deps.prisma.user.findUnique({
@@ -285,8 +297,16 @@ async function liveCallContext(
     where: { threadId },
     orderBy: { seq: "desc" },
     take: 20,
-    select: { id: true, role: true, blocks: true },
+    select: { id: true, role: true, botId: true, blocks: true },
   });
+  const otherBotIds = [...new Set(rows.flatMap((row) => (row.botId ? [row.botId] : [])))];
+  const bots = otherBotIds.length
+    ? await deps.prisma.bot.findMany({
+        where: { id: { in: otherBotIds }, spaceId: actor.spaceId },
+        select: { id: true, name: true },
+      })
+    : [];
+  const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));
   const lines: string[] = [];
   for (const row of [...rows].reverse()) {
     const text = storedMessageBlocks(row)
@@ -295,7 +315,12 @@ async function liveCallContext(
       .join(" ")
       .slice(0, 500);
     if (!text) continue;
-    const speaker = row.role === "user" ? callerName : "You";
+    const speaker =
+      row.role === "user"
+        ? callerName
+        : row.botId && row.botId !== botId
+          ? (botNames.get(row.botId) ?? "Assistant")
+          : "You";
     const last = lines[lines.length - 1];
     if (last?.startsWith(`${speaker}:`)) lines[lines.length - 1] = `${last} ${text}`;
     else lines.push(`${speaker}: ${text}`);
@@ -334,10 +359,22 @@ export function attachLivePipe(
   const entry = sessions.get(sessionKey(callId, botId));
   if (!entry || entry.closed) return undefined;
   entry.pipes.add(pipe);
+  entry.hadPipe = true;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
   return {
     session: entry.session,
     detached: () => {
       entry.pipes.delete(pipe);
+      if (!entry.closed && entry.pipes.size === 0 && entry.hadPipe) {
+        entry.idleTimer = setTimeout(() => {
+          entry.idleTimer = undefined;
+          if (!entry.closed && entry.pipes.size === 0) closeLiveSession(entry);
+        }, LIVE_IDLE_GRACE_MS);
+        entry.idleTimer.unref?.();
+      }
     },
   };
 }
@@ -353,6 +390,10 @@ export function closeLiveForCall(callId: string): void {
 function closeLiveSession(entry: LiveCallSession, reason?: string): void {
   if (entry.closed) return;
   entry.closed = true;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
   // A hang-up mid-turn still tells the room the caller's last words.
   flushLiveTurnText(entry, "both");
   sessions.delete(sessionKey(entry.callId, entry.botId));
@@ -556,20 +597,27 @@ function flushLiveTurnText(entry: LiveCallSession, side: "user" | "model" | "bot
   const modelText = side !== "user" ? entry.pendingModelText : "";
   if (side !== "user") entry.pendingModelText = "";
   if (userText.trim()) {
-    tellOtherSessions(entry, `[Caller]: ${userText.trim()}`);
+    tellOtherSessions(entry, `[Caller]: ${userText.trim()}`, "user");
   }
   if (modelText.trim()) {
     const role = entry.callRole ? `, ${entry.callRole}` : "";
-    tellOtherSessions(entry, `[${entry.botName}${role}]: ${modelText.trim()}`);
+    tellOtherSessions(entry, `[${entry.botName}${role}]: ${modelText.trim()}`, "model");
   }
 }
 
-/** Tells the other participants what was just said, in the words they will hear it in. */
-function tellOtherSessions(entry: LiveCallSession, line: string): void {
+/**
+ * Tells the other participants what was just said, in the words they will hear it in, as
+ * background context: appended without starting a turn in their sessions, so hearing about
+ * a finished line never makes an idle bot answer it unprompted.
+ */
+function tellOtherSessions(entry: LiveCallSession, line: string, role: "user" | "model"): void {
   for (const other of otherSessions(entry)) {
     void bestEffort(
       `telling ${other.botName} what was said on the call`,
-      Promise.resolve().then(() => other.session.sendText(line)),
+      Promise.resolve().then(() => {
+        if (other.session.sendContext) other.session.sendContext(line, role);
+        else other.session.sendText(line);
+      }),
     );
   }
 }
@@ -666,12 +714,30 @@ function reopenLiveSession(entry: LiveCallSession): Promise<void> {
   return entry.reopening;
 }
 
+/** Tool work in flight per call, across every participant session on it. */
+const callToolChains = new Map<string, Promise<void>>();
+
+/**
+ * Serializes tool calls across the whole call, not just within one bot's session: two bots
+ * must never hold spoken-approval windows, or run actions, at the same moment.
+ */
+function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void {
+  const previous = callToolChains.get(entry.callId) ?? Promise.resolve();
+  const run = () => dispatchLiveToolCallIn(entry, call);
+  const next = previous.then(run, run);
+  callToolChains.set(entry.callId, next);
+  const cleanup = () => {
+    if (callToolChains.get(entry.callId) === next) callToolChains.delete(entry.callId);
+  };
+  void next.then(cleanup, cleanup);
+}
+
 /**
  * Runs one tool call the live session asked for and answers it back into the session, so the
  * model speaks the result. Off the pump's loop: the call may take seconds, or hold a spoken
  * approval, and the loop must keep fanning audio while it does.
  */
-function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void {
+async function dispatchLiveToolCallIn(entry: LiveCallSession, call: LiveToolCall): Promise<void> {
   const tools = entry.tools;
   if (!tools || !entry.botId || !entry.threadId || entry.closed) {
     // The session only ever calls what it was declared; a session with no declarations
@@ -720,6 +786,7 @@ function dispatchLiveToolCall(entry: LiveCallSession, call: LiveToolCall): void 
   void tools.work.catch((error: unknown) =>
     getLogger().warn("a live call's tool call failed", { error, callId: entry.callId }),
   );
+  return tools.work;
 }
 
 /** The call's tool scope, opened on its first tool call and kept for the rest of the call. */

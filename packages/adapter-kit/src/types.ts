@@ -1108,6 +1108,11 @@ export interface LiveVoiceSession {
   sendAudio(frame: LiveVoiceAudioFrame): void;
   /** Injects text as if it had been spoken, for hands-free or mixed input. */
   sendText(text: string): void;
+  /**
+   * Appends text as background context without starting a turn, when the provider supports
+   * it: the session knows it on the next turn instead of answering it now.
+   */
+  sendContext?(text: string, role: "user" | "model"): void;
   /** Signals the end of the user's speech so the provider can answer. */
   endTurn(): void;
   /** Stops the provider's speech when the user starts talking over it. */

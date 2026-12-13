@@ -258,6 +258,33 @@ describe("attachLivePipe", () => {
     expect(liveSessionFor("call-5")).toBeUndefined();
   });
 
+  it("closes a piped session after the idle grace, and reattach cancels it", async () => {
+    vi.useFakeTimers();
+    try {
+      const driver = scriptedSession();
+      liveProvider(vi.fn().mockResolvedValue(driver.session));
+      await openLiveForCall(deps({ bot: { voiceId: "voice-1" } }), actor, {
+        botId: "bot-a",
+        callId: "call-idle",
+      });
+      const first = attachLivePipe("call-idle", "bot-a", () => undefined)!;
+      first.detached();
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(driver.session.close).not.toHaveBeenCalled();
+
+      const second = attachLivePipe("call-idle", "bot-a", () => undefined)!;
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(driver.session.close).not.toHaveBeenCalled();
+
+      second.detached();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(driver.session.close).toHaveBeenCalledTimes(1);
+      expect(liveSessionFor("call-idle")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fans audio and transcript echoes to every pipe", async () => {
     const driver = scriptedSession();
     liveProvider(vi.fn().mockResolvedValue(driver.session));
@@ -630,6 +657,53 @@ describe("live tool dispatch", () => {
 
     await vi.waitFor(() => expect(respondToolResult).toHaveBeenCalledTimes(1));
     expect(applyTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("serializes tool calls across participants of one call", async () => {
+    const gate = deferred<unknown>();
+    const applyTool = vi.fn(async () => gate.promise);
+    const first = sessionWithTools({ scope: { applyTool } });
+    const second = sessionWithTools({ scope: { applyTool } });
+    liveProvider(
+      vi.fn().mockResolvedValueOnce(first.session).mockResolvedValueOnce(second.session),
+    );
+    await openLiveForCall(
+      depsWithThread({ thread: { id: "thread-1", botId: "bot-a", spaceId: "space-1" } }),
+      actor,
+      {
+        callId: "call-tools-group",
+        botId: "bot-a",
+        threadId: "thread-1",
+        runTools: first.tools as never,
+      },
+    );
+    await openLiveForCall(
+      depsWithThread({ thread: { id: "thread-1", botId: "bot-b", spaceId: "space-1" } }),
+      actor,
+      {
+        callId: "call-tools-group",
+        botId: "bot-b",
+        threadId: "thread-1",
+        runTools: second.tools as never,
+      },
+    );
+
+    first.driver.emit({
+      kind: "toolCall",
+      call: { id: "c1", name: "web_search", arguments: { query: "a" } },
+    });
+    second.driver.emit({
+      kind: "toolCall",
+      call: { id: "c2", name: "web_search", arguments: { query: "b" } },
+    });
+    await vi.waitFor(() => expect(applyTool).toHaveBeenCalledTimes(1));
+    // The second bot's tool waits behind the first's, across sessions on the same call.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(applyTool).toHaveBeenCalledTimes(1);
+
+    gate.resolve({ ok: true });
+    await vi.waitFor(() => expect(applyTool).toHaveBeenCalledTimes(2));
   });
 
   it("refuses a tool call that arrives after the call closed", async () => {

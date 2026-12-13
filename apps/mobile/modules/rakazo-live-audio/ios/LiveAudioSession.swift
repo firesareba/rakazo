@@ -581,6 +581,10 @@ final class LiveAudioSession: NSObject {
     // The player node is connected at the pipe's rate, so the engine converts to the output
     // hardware itself: nothing here resamples.
     let key = botId.isEmpty ? "" : botId
+    // The bot now arriving owns the floor: duck every other participant's queued audio.
+    if players.count > 1 {
+      for (id, node) in players { node.volume = id === key ? 1 : 0.25 }
+    }
     let rate = downFormat.sampleRate
     let now = player.lastRenderTime
       .flatMap { player.playerTime(forNodeTime: $0).flatMap { $0.sampleTime } }

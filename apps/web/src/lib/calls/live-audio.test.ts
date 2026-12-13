@@ -60,8 +60,12 @@ class FakeAudioContext {
     }),
   };
 
+  gains: Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn> }> = [];
+
   createGain() {
-    return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const gain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    this.gains.push(gain);
+    return gain;
   }
 
   processor = {
@@ -130,6 +134,23 @@ describe("LiveAudioPlayer", () => {
 
     player.flush();
     expect(FakeWorkletNode.instances[1]!.port.postMessage).toHaveBeenCalledWith("interrupt");
+  });
+
+  it("ducks every other bot under the one now arriving", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    const player = new LiveAudioPlayer();
+    player.push(pcm, "bot-a");
+    player.push(pcm, "bot-b");
+    await vi.waitFor(() => expect(FakeWorkletNode.instances).toHaveLength(2));
+
+    const context = FakeAudioContext.current!;
+    // gains[0] is the master; bot-a was ducked when bot-b arrived.
+    expect(context.gains[1]?.gain.value).toBe(0.25);
+    expect(context.gains[2]?.gain.value).toBe(1);
+
+    player.push(pcm, "bot-a");
+    expect(context.gains[1]?.gain.value).toBe(1);
+    expect(context.gains[2]?.gain.value).toBe(0.25);
   });
 
   it("reports playing while audio is queued and stopped after a flush", async () => {

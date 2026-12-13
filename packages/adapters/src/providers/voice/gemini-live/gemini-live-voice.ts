@@ -198,6 +198,15 @@ export class GeminiLiveSession implements LiveVoiceSession {
     this.send({ realtimeInput: { text } });
   }
 
+  sendContext(text: string, role: "user" | "model"): void {
+    this.send({
+      clientContent: {
+        turns: [{ role, parts: [{ text }] }],
+        turnComplete: false,
+      },
+    });
+  }
+
   endTurn(): void {
     this.send({ realtimeInput: { audioStreamEnd: true } });
   }

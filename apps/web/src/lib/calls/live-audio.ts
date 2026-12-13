@@ -208,6 +208,9 @@ export class LiveAudioPlayer {
   private initialized?: Promise<void>;
   private workletReady = false;
   private closed = false;
+  /** Per-bot output gains, for ducking everyone else under the bot currently heard. */
+  private gains = new Map<string, GainNode>();
+  private focusedBot?: string;
 
   private audioContext(): AudioContext {
     this.context ??= new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
@@ -227,6 +230,9 @@ export class LiveAudioPlayer {
       Math.max(context.currentTime, this.queuedUntil.get(botId) ?? 0) +
       samples.length / LIVE_OUTPUT_SAMPLE_RATE;
     this.queuedUntil.set(botId, until);
+    // The bot now arriving owns the floor: duck everyone else already queued.
+    this.focusedBot = botId;
+    for (const [id, gain] of this.gains) gain.gain.value = id === botId ? 1 : 0.25;
     const node = this.nodes.get(botId);
     if (node) {
       node.post(samples);
@@ -263,14 +269,21 @@ export class LiveAudioPlayer {
 
   private createNode(botId: string): PlaybackNode {
     const context = this.audioContext();
+    const gain = context.createGain();
+    gain.gain.value = this.focusedBot === undefined || this.focusedBot === botId ? 1 : 0.25;
+    gain.connect(this.master!);
+    this.gains.set(botId, gain);
     let node: PlaybackNode;
     if (this.workletReady) {
       const worklet = new AudioWorkletNode(context, "rakazo-pcm-player");
-      worklet.connect(this.master!);
+      worklet.connect(gain);
       node = {
         post: (samples) => worklet.port.postMessage(samples, [samples.buffer]),
         interrupt: () => worklet.port.postMessage("interrupt"),
-        disconnect: () => worklet.disconnect(),
+        disconnect: () => {
+          worklet.disconnect();
+          gain.disconnect();
+        },
       };
     } else {
       const queue: Float32Array[] = [];
@@ -292,7 +305,7 @@ export class LiveAudioPlayer {
         }
         for (; index < channel.length; index += 1) channel[index] = 0;
       };
-      processor.connect(this.master!);
+      processor.connect(gain);
       node = {
         post: (samples) => queue.push(samples),
         interrupt: () => {
@@ -302,6 +315,7 @@ export class LiveAudioPlayer {
         disconnect: () => {
           processor.onaudioprocess = null;
           processor.disconnect();
+          gain.disconnect();
         },
       };
     }
