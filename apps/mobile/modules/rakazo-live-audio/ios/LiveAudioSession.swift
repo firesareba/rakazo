@@ -583,7 +583,7 @@ final class LiveAudioSession: NSObject {
     let key = botId.isEmpty ? "" : botId
     // The bot now arriving owns the floor: duck every other participant's queued audio.
     if players.count > 1 {
-      for (id, node) in players { node.volume = id === key ? 1 : 0.25 }
+      for (id, node) in players { node.volume = id == key ? 1 : 0.25 }
     }
     let rate = downFormat.sampleRate
     let now = player.lastRenderTime
